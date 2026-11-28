@@ -26,7 +26,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-      - image: prom/node-exporter:v1.12.1
+      - image: prom/node-exporter:v1.13.1
         imagePullPolicy: IfNotPresent
         name: node-exporter
         args:
