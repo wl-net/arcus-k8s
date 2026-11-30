@@ -184,9 +184,36 @@ function _configured_tag() {
   ' "$ROOT/config/kustomization.yaml"
 }
 
-# True if version $1 sorts after version $2.
+# True if $1 is a release tag: numbers joined by dots, optionally followed by a
+# build suffix (2026.11.4, 2026.11.4-SNAPSHOT). latest or pr-397 isn't one.
+function _is_release_tag() {
+  local re='^[0-9]+(\.[0-9]+)*(-.+)?$'
+  [[ "$1" =~ $re ]]
+}
+
+# True if tag $1 is a later release than tag $2. The numbers are compared in
+# turn (2026.10.3 is after 2026.9.12), and a build with a suffix comes before the
+# release it leads to (2026.11.4-SNAPSHOT before 2026.11.4); two suffixed builds
+# of one release are neither newer. A tag that isn't a release (latest, pr-397)
+# can't be placed, so it is neither newer nor older than anything. (sort -V put
+# those after every release, so a pin on one was never dropped.)
 function _version_newer() {
-  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" == "$1" ]]
+  if ! _is_release_tag "$1" || ! _is_release_tag "$2"; then
+    return 1
+  fi
+  local i x y
+  local -a a b
+  IFS=. read -r -a a <<< "${1%%-*}"
+  IFS=. read -r -a b <<< "${2%%-*}"
+  for ((i = 0; i < ${#a[@]} || i < ${#b[@]}; i++)); do
+    x=$((10#${a[i]:-0}))
+    y=$((10#${b[i]:-0}))
+    ((x == y)) && continue
+    ((x > y)) && return 0
+    return 1
+  done
+  # The same release: only the release itself is newer than a build of it
+  [[ "$1" != *-* && "$2" == *-* ]]
 }
 
 # Remember that 'deploy --version' put service $1 on tag $2, so apply keeps it
@@ -215,6 +242,10 @@ function _keep_deployed_versions() {
     configured=$(_configured_tag "$image")
     if [[ -z "$configured" ]]; then
       echo "${app}: no image tag in config/kustomization.yaml any more, dropping its deployed version ${version}."
+      rm -f "$pin"
+    elif ! _is_release_tag "$version"; then
+      # Recorded before _version_newer stopped placing these after every release
+      echo "${app}: ${version} isn't a release tag, so it can't be kept ahead; following config/kustomization.yaml (${configured}) again."
       rm -f "$pin"
     elif ! _version_newer "$version" "$configured"; then
       echo "${app}: config/kustomization.yaml is at ${configured}, which has caught up with ${version}; following it again."
@@ -445,9 +476,11 @@ function _run_schema_jobs_in() {
       IFS='|' read -r live_hash live_image live_ok live_active live_conditions <<< "$live"
     fi
 
+    # Skipped only at the same tag or one that is provably older: a tag that
+    # isn't a release (pr-397) can't be placed against the last run's, so it runs
     if [[ "$mode" != force && "$live_hash" == "$(_schema_spec_hash "$f")" \
           && "${live_image%:*}" == "${image%:*}" && "${live_ok:-0}" -ge 1 ]] \
-        && ! _version_newer "$want" "${live_image##*:}"; then
+        && { [[ "${live_image##*:}" == "$want" ]] || _version_newer "${live_image##*:}" "$want"; }; then
       if [[ "${live_image##*:}" == "$want" ]]; then
         echo "${name}: already ran at ${want}."
       else
@@ -605,10 +638,12 @@ function apply() {
       --dry-run=client -o yaml | $KUBECTL apply -f - > /dev/null
   fi
 
-  $KUBECTL delete configmap extrafiles --ignore-not-found > /dev/null
+  # Applied in place: deleting and recreating it left a window (or, if the create
+  # failed, a gap until the next apply) in which a restarting pod couldn't mount it
   $KUBECTL create configmap extrafiles \
     --from-file=firmware.xml=config/extrafiles/firmware.xml \
-    --from-file=logback.xml=config/extrafiles/logback.xml > /dev/null
+    --from-file=logback.xml=config/extrafiles/logback.xml \
+    --dry-run=client -o yaml | $KUBECTL apply -f - > /dev/null
 
   # TCP check targets for the blackbox-datastores Prometheus job. ZooKeeper's
   # connect string may end in a chroot (host:2181/arcus), which isn't part of a host.
@@ -687,9 +722,17 @@ function _rollout_app() {
       echo "Updating ${app} to ${version}..."
       $KUBECTL set image deployment/"$app" "${container}=${image%:*}:${version}"
     fi
+    # Before waiting: the Deployment is on $version from here even if the wait
+    # times out or is interrupted, and apply mustn't move it back
+    _record_version "$app" "$version"
   fi
-  $KUBECTL rollout status deployment/"$app" --timeout=120s
-  [[ -z "$version" ]] || _record_version "$app" "$version"
+  if ! $KUBECTL rollout status deployment/"$app" --timeout=120s; then
+    echo "${app}: the rollout didn't finish within 120s; Kubernetes carries on with it ('./arcuscmd.sh status' shows where it is)."
+    if [[ -n "$version" ]]; then
+      echo "${app} is recorded as on ${version}. Run the same deploy again to finish: services already on ${version} are only waited for."
+    fi
+    return 1
+  fi
   echo "${app} ready."
 }
 
@@ -773,7 +816,10 @@ function deploy_platform() {
       fi
     done
     targets=$versioned
-    if [[ -n "$behind" ]]; then
+    if ! _is_release_tag "$version"; then
+      echo "Note: ${version} isn't a release tag (like 2026.10.3), so it can't be kept ahead of"
+      echo "config/kustomization.yaml: the next apply moves these back to it: ${targets}."
+    elif [[ -n "$behind" ]]; then
       echo "Note: config/kustomization.yaml has a newer version than ${version} for: ${behind}."
       echo "The next apply moves these back to it."
     fi

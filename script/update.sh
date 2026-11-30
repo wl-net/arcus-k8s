@@ -29,6 +29,29 @@ function update() {
     echo ""
   fi
 
+  if [[ "$branch" == HEAD ]]; then
+    # rollback checks out an older commit, which detaches HEAD and leaves nothing
+    # to pull. Go back to the branch it left; $before stays the rolled-back
+    # commit, so the summary below covers everything this brings back.
+    if [[ -s "$ROOT/.cache/rollback-branch" ]]; then
+      branch=$(cat "$ROOT/.cache/rollback-branch")
+    else
+      branch=$(git -C "$ROOT" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || true
+      branch=${branch#origin/}
+    fi
+    if [[ -z "$branch" ]]; then
+      echo "Error: HEAD is detached at ${before:0:7} and there's no branch recorded to return to."
+      echo "Check one out first, e.g.: git -C $ROOT checkout master"
+      return 1
+    fi
+    echo "HEAD is detached at ${before:0:7} (rolled back); returning to ${branch}."
+    if ! git -C "$ROOT" checkout --quiet "$branch"; then
+      echo "Error: could not check out ${branch}."
+      return 1
+    fi
+  fi
+  rm -f "$ROOT/.cache/rollback-branch"
+
   git -C "$ROOT" pull --ff-only --quiet || {
     echo "Fast-forward failed. You may have local commits that diverge from the remote."
     echo "Resolve manually with: git -C $ROOT rebase origin/$branch"
@@ -111,6 +134,23 @@ function update_history() {
   done < <(tail -10 "$history_file" | tac)
 }
 
+# Check out commit $1 for rollback. That detaches HEAD, so remember the branch
+# for update to return to (a second rollback keeps the one the first left).
+function _rollback_checkout() {
+  local rev=$1 branch back=""
+  branch=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)
+  git -C "$ROOT" checkout "$rev"
+  if [[ "$branch" != HEAD ]]; then
+    mkdir -p "$ROOT/.cache"
+    echo "$branch" > "$ROOT/.cache/rollback-branch"
+  fi
+  if [[ -s "$ROOT/.cache/rollback-branch" ]]; then
+    back=$(cat "$ROOT/.cache/rollback-branch")
+  fi
+  echo "Rolled back. Run './arcuscmd.sh apply' to deploy."
+  echo "'./arcuscmd.sh update' returns to ${back:-the branch} and pulls the latest."
+}
+
 function rollback() {
   local history_file="$ROOT/.cache/update-history"
   if [[ ! -f "$history_file" ]]; then
@@ -125,8 +165,7 @@ function rollback() {
     local ts prev_rev new_rev
     read -r ts prev_rev new_rev < "$history_file"
     echo "Rolling back to ${prev_rev:0:7} (before update at $ts)"
-    git -C "$ROOT" checkout "$prev_rev"
-    echo "Rolled back. Run './arcuscmd.sh apply' to deploy."
+    _rollback_checkout "$prev_rev"
     return 0
   fi
 
@@ -151,6 +190,5 @@ function rollback() {
 
   local target="${revs[$((choice - 1))]}"
   echo "Rolling back to ${target:0:7} (before update at ${timestamps[$((choice - 1))]})"
-  git -C "$ROOT" checkout "$target"
-  echo "Rolled back. Run './arcuscmd.sh apply' to deploy."
+  _rollback_checkout "$target"
 }
