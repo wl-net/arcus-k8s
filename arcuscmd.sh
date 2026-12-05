@@ -58,10 +58,12 @@ Deploy:
                                         again, before restarting
                         --version TAG Run the schema jobs at TAG, then move services to
                                         it one at a time; apply keeps them there until
-                                        config/kustomization.yaml reaches TAG
+                                        config/kustomization.yaml reaches TAG (a tag that
+                                        isn't a release, like pr-397, lasts until the
+                                        next apply)
                         -w, --workers N  Restart N services concurrently (default: 1)
   update [--apply]    Pull latest changes and show what changed
-  rollback            Revert to a previous version
+  rollback            Revert to a previous version (update returns to the branch)
   history             Show recent update history
   useprodcert         Switch from Let's Encrypt staging to production certificate
   renewcert [cert...] Force cert-manager to re-issue certificates (all if none specified)

@@ -29,34 +29,47 @@ function update() {
     echo ""
   fi
 
+  local rollback_record="$ROOT/.cache/rollback-branch" rolled_back_at=""
   if [[ "$branch" == HEAD ]]; then
     # rollback checks out an older commit, which detaches HEAD and leaves nothing
-    # to pull. Go back to the branch it left; $before stays the rolled-back
-    # commit, so the summary below covers everything this brings back.
-    if [[ -s "$ROOT/.cache/rollback-branch" ]]; then
-      branch=$(cat "$ROOT/.cache/rollback-branch")
-    else
-      branch=$(git -C "$ROOT" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || true
-      branch=${branch#origin/}
+    # to pull. Go back to the branch it left, but only from the commit it checked
+    # out: a HEAD detached any other way (pinned by hand) is left where it is.
+    # $before stays the rolled-back commit, so the summary below covers
+    # everything this brings back.
+    local record_branch="" record_rev=""
+    if [[ -s "$rollback_record" ]]; then
+      read -r record_branch record_rev < "$rollback_record" || true
     fi
-    if [[ -z "$branch" ]]; then
-      echo "Error: HEAD is detached at ${before:0:7} and there's no branch recorded to return to."
-      echo "Check one out first, e.g.: git -C $ROOT checkout master"
+    if [[ -z "$record_branch" || "$record_rev" != "$before" ]]; then
+      echo "Error: HEAD is detached at ${before:0:7}, and not where './arcuscmd.sh rollback' left it,"
+      echo "so update won't move it. Check out the branch to follow first, e.g.: git -C $ROOT checkout master"
       return 1
     fi
-    echo "HEAD is detached at ${before:0:7} (rolled back); returning to ${branch}."
+    branch=$record_branch
+    echo "HEAD is at ${before:0:7} from a rollback; returning to ${branch}."
     if ! git -C "$ROOT" checkout --quiet "$branch"; then
-      echo "Error: could not check out ${branch}."
+      echo "Error: could not check out ${branch}; still at ${before:0:7}."
       return 1
     fi
+    rolled_back_at=$before
   fi
-  rm -f "$ROOT/.cache/rollback-branch"
 
-  git -C "$ROOT" pull --ff-only --quiet || {
+  if ! git -C "$ROOT" pull --ff-only --quiet; then
     echo "Fast-forward failed. You may have local commits that diverge from the remote."
+    if [[ -n "$rolled_back_at" ]]; then
+      # Back onto the rolled-back commit, with the record kept, so the next apply
+      # doesn't deploy the version that was rolled back from
+      if git -C "$ROOT" checkout --quiet "$rolled_back_at"; then
+        echo "Returned to the rolled-back commit ${rolled_back_at:0:7}; nothing changed."
+      else
+        echo "Warning: could not return to the rolled-back commit; HEAD is on ${branch}."
+        echo "Check it out before applying: git -C $ROOT checkout ${rolled_back_at}"
+      fi
+    fi
     echo "Resolve manually with: git -C $ROOT rebase origin/$branch"
     return 1
-  }
+  fi
+  rm -f "$rollback_record"
 
   after=$(git -C "$ROOT" rev-parse HEAD)
 
@@ -134,21 +147,26 @@ function update_history() {
   done < <(tail -10 "$history_file" | tac)
 }
 
-# Check out commit $1 for rollback. That detaches HEAD, so remember the branch
-# for update to return to (a second rollback keeps the one the first left).
+# Check out commit $1 for rollback. That detaches HEAD, so record the branch for
+# update to return to, with the commit checked out: update only moves a HEAD
+# that is still there. A second rollback keeps the branch the first one left.
 function _rollback_checkout() {
-  local rev=$1 branch back=""
+  local rev=$1 record="$ROOT/.cache/rollback-branch" branch back="" _
   branch=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)
-  git -C "$ROOT" checkout "$rev"
   if [[ "$branch" != HEAD ]]; then
-    mkdir -p "$ROOT/.cache"
-    echo "$branch" > "$ROOT/.cache/rollback-branch"
+    back=$branch
+  elif [[ -s "$record" ]]; then
+    read -r back _ < "$record" || true
   fi
-  if [[ -s "$ROOT/.cache/rollback-branch" ]]; then
-    back=$(cat "$ROOT/.cache/rollback-branch")
-  fi
+  git -C "$ROOT" checkout "$rev"
   echo "Rolled back. Run './arcuscmd.sh apply' to deploy."
-  echo "'./arcuscmd.sh update' returns to ${back:-the branch} and pulls the latest."
+  if [[ -n "$back" ]]; then
+    mkdir -p "$ROOT/.cache"
+    echo "$back $(git -C "$ROOT" rev-parse HEAD)" > "$record"
+    echo "'./arcuscmd.sh update' returns to ${back} and pulls the latest."
+  else
+    echo "HEAD was already detached, so update won't return to a branch: check one out first."
+  fi
 }
 
 function rollback() {
