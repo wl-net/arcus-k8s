@@ -25,6 +25,10 @@ ENDJSON
     --change-batch "$change_batch"
 }
 
+# Returns 0 when drained (or already at weight 0), 2 when it refuses because no
+# other datacenter is taking traffic, and 1 on any other error. reboot_node
+# calls it in a conditional, where errexit is off, so every failure has to
+# return explicitly.
 function route53_drain() {
   load
 
@@ -45,42 +49,77 @@ function route53_drain() {
     return 1
   fi
 
-  export AWS_ACCESS_KEY_ID
-  AWS_ACCESS_KEY_ID=$(cat secret/route53-access-key-id)
-  export AWS_SECRET_ACCESS_KEY
-  AWS_SECRET_ACCESS_KEY=$(cat secret/route53-secret-access-key)
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+  AWS_ACCESS_KEY_ID=$(cat secret/route53-access-key-id) || return 1
+  AWS_SECRET_ACCESS_KEY=$(cat secret/route53-secret-access-key) || return 1
   export AWS_DEFAULT_REGION="$ARCUS_ROUTE53_REGION"
 
-  local record
-  record=$(aws route53 list-resource-record-sets \
+  # One listing of the zone's weighted records gives this datacenter's record
+  # and the other datacenters' records in its group (same name and type).
+  local records parsed
+  records=$(aws route53 list-resource-record-sets \
     --hosted-zone-id "$ARCUS_ROUTE53_ZONE_ID" \
-    --query "ResourceRecordSets[?SetIdentifier=='${ARCUS_ROUTE53_SET_ID}']" \
-    --output json)
+    --query "ResourceRecordSets[?Weight!=null]" \
+    --output json) || return 1
+  parsed=$(printf '%s' "$records" | python3 -c '
+import sys, json
+own = sys.argv[1]
+try:
+    records = json.load(sys.stdin)
+    mine = [r for r in records if r["SetIdentifier"] == own]
+    if not mine:
+        sys.exit("Error: no weighted Route 53 record found with set identifier %r" % own)
+    r = mine[0]
+    peers = [p for p in records
+             if p["Name"] == r["Name"] and p["Type"] == r["Type"] and p["SetIdentifier"] != own]
+    serving = sum(1 for p in peers if p["Weight"] > 0)
+    print("\t".join(str(v) for v in (r["Name"], r["Type"], r["TTL"],
+                                     r["ResourceRecords"][0]["Value"], r["Weight"], serving)))
+    for p in peers:
+        print("  %s: weight %s" % (p["SetIdentifier"], p["Weight"]))
+except (ValueError, KeyError, IndexError, TypeError) as e:
+    sys.exit("Error: unexpected response from Route 53 (%s: %s)" % (type(e).__name__, e))
+' "$ARCUS_ROUTE53_SET_ID") || return 1
 
-  local count
-  count=$(echo "$record" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
-  if [[ "$count" -eq 0 ]]; then
-    echo "Error: no Route 53 record found with set identifier '${ARCUS_ROUTE53_SET_ID}'"
-    return 1
-  fi
-
-  local record_name record_value record_type record_ttl current_weight
-  record_name=$(echo "$record" | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['Name'])")
-  record_type=$(echo "$record" | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['Type'])")
-  record_ttl=$(echo "$record" | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['TTL'])")
-  record_value=$(echo "$record" | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['ResourceRecords'][0]['Value'])")
-  current_weight=$(echo "$record" | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['Weight'])")
+  local record_name record_type record_ttl record_value current_weight serving peer_list
+  IFS=$'\t' read -r record_name record_type record_ttl record_value current_weight serving \
+    <<<"${parsed%%$'\n'*}"
+  peer_list=$(tail -n +2 <<<"$parsed")
 
   if [[ "$current_weight" -eq 0 ]]; then
     echo "Record ${record_name} (set: ${ARCUS_ROUTE53_SET_ID}) is already at weight 0."
     return 0
   fi
 
-  mkdir -p .cache
-  echo "$current_weight" > .cache/route53-saved-weight
-  date +%s > .cache/route53-drain-time
+  # Only drain while another datacenter is taking traffic. When every record in
+  # a weighted group is at weight 0, Route 53 answers with all of them equally,
+  # so draining the last one would send traffic back to the drained datacenters
+  # instead of away from this one.
+  if [[ "$serving" -eq 0 ]]; then
+    echo "Refusing to drain ${record_name} (set: ${ARCUS_ROUTE53_SET_ID}): no other datacenter is taking traffic."
+    if [[ -n "$peer_list" ]]; then
+      echo "Other weighted records for ${record_name} (${record_type}):"
+      echo "$peer_list"
+      echo "With every record at weight 0 Route 53 answers with all of them, so draining this one"
+      echo "would send traffic to the drained datacenters. Run './arcuscmd.sh resume' on one of them first."
+    else
+      echo "There are no other weighted records for ${record_name} (${record_type}), so Route 53"
+      echo "would keep answering with this one at weight 0."
+    fi
+    return 2
+  fi
+  echo "Other datacenters for ${record_name}:"
+  echo "$peer_list"
 
-  _route53_change_weight "$record_name" "$record_value" "$record_type" "$record_ttl" 0
+  mkdir -p .cache || return 1
+  echo "$current_weight" > .cache/route53-saved-weight || return 1
+  date +%s > .cache/route53-drain-time || return 1
+
+  if ! _route53_change_weight "$record_name" "$record_value" "$record_type" "$record_ttl" 0; then
+    rm -f .cache/route53-saved-weight .cache/route53-drain-time
+    echo "Error: changing the Route 53 weight failed."
+    return 1
+  fi
   echo "Drained: ${record_name} (set: ${ARCUS_ROUTE53_SET_ID}) weight ${current_weight} -> 0"
   echo "Saved previous weight to .cache/route53-saved-weight"
   echo "Run './arcuscmd.sh resume' to restore traffic."

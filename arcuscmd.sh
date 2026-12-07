@@ -89,7 +89,8 @@ Monitoring:
   notify-on           Re-enable Discord notifications
 
 Traffic:
-  drain               Set Route 53 weighted record to 0 (drain traffic)
+  drain               Set Route 53 weighted record to 0 (drain traffic);
+                        refuses if no other datacenter is taking traffic
   resume              Restore Route 53 weighted record to its previous value
   auto-resume         Resume traffic if drained for over 4 hours (for cron)
 

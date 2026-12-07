@@ -83,7 +83,7 @@ Secrets are written to `secret/` and local overlay state to `overlays/<overlay>-
 
 # Operations
 ./arcuscmd.sh backupconfig   # Backup local configuration (.config, secrets, overlays) to a tarball
-./arcuscmd.sh drain          # Set Route 53 weighted record to 0 (drain traffic from this cluster)
+./arcuscmd.sh drain          # Set Route 53 weighted record to 0 (drain traffic from this cluster); refuses unless another datacenter's record has weight above 0
 ./arcuscmd.sh resume         # Restore Route 53 weighted record to its previous value
 ./arcuscmd.sh security lockdown  # Refuse risky client operations on client-bridge and api-bridge (security unlock lifts it, security status shows it)
 ./arcuscmd.sh logs <app>     # Get logs for a service (targets running pods only)
@@ -92,7 +92,7 @@ Secrets are written to `secret/` and local overlay state to `overlays/<overlay>-
 ./arcuscmd.sh deletepod <app>  # Delete pods matching an application
 ./arcuscmd.sh silence [2h]   # Silence Grafana alerts (unsilence to remove)
 ./arcuscmd.sh upgrade-node   # apt dist-upgrade this host
-./arcuscmd.sh reboot-node    # Drain, silence alerts, disconnect bridges, reboot
+./arcuscmd.sh reboot-node    # Drain, silence alerts, disconnect bridges, reboot (asks before rebooting undrained if drain refuses)
 ./arcuscmd.sh help           # List all commands
 ```
 

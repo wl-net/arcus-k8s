@@ -175,6 +175,8 @@ If you run multiple Arcus clusters behind Route 53 weighted records, you can use
 
 `drain` saves the current weight to `.cache/route53-saved-weight` before setting it to 0. `resume` reads the saved weight and restores it, then removes the saved file.
 
+`drain` changes nothing unless another datacenter's record for the same name has a weight above 0. With every record in a weighted group at 0, Route 53 answers with all of them, so draining the last datacenter would send traffic to the ones already drained; run `resume` on one of them first. When this stops `reboot-node`, it asks whether to reboot without draining.
+
 ### Typical maintenance workflow
 
 1. `./arcuscmd.sh drain` — stop traffic to this cluster

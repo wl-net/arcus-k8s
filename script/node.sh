@@ -62,10 +62,25 @@ reboot_node() {
   if [[ "${ARCUS_CERT_SOLVER:-}" == "dns" && -n "${ARCUS_ROUTE53_SET_ID:-}" ]]; then
     echo ""
     echo "Draining traffic..."
-    route53_drain
-    _reboot_drained=true
-    echo "Waiting 30s for traffic to drain..."
-    sleep 30
+    local drain_rc=0
+    route53_drain || drain_rc=$?
+    if [[ $drain_rc -eq 0 ]]; then
+      _reboot_drained=true
+      echo "Waiting 30s for traffic to drain..."
+      sleep 30
+    elif [[ $drain_rc -eq 2 ]]; then
+      local bypass
+      prompt bypass "Reboot without draining, with this datacenter still taking traffic? [yes/no]:"
+      if [[ "$bypass" != "yes" ]]; then
+        trap - INT
+        echo "Reboot aborted. Nothing was changed."
+        return 1
+      fi
+    else
+      trap - INT
+      echo "Reboot aborted: drain failed. Nothing else was changed."
+      return 1
+    fi
   else
     echo ""
     echo "Skipping drain (Route 53 not configured)."
