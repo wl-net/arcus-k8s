@@ -131,7 +131,11 @@ function setup_shell() {
 function require_local_metallb() {
   load
   case "${ARCUS_METALLB:-}" in
-    yes) ;;
+    yes)
+      # load() also reads a set .config/subnet without .config/metallb as yes
+      # (installs from before the flag); record it
+      [[ -s "$ARCUS_CONFIGDIR/metallb" ]] || echo yes > "$ARCUS_CONFIGDIR/metallb"
+      ;;
     '')
       echo "This k3s has no load balancer of its own, so Arcus uses MetalLB to give Traefik (80/443)"
       echo "and hub-bridge (8082) addresses from a range you set aside; configure asks for it."
@@ -140,13 +144,32 @@ function require_local_metallb() {
     *)
       echo "Error: .config/metallb is '${ARCUS_METALLB}', but the k3s that setup installs has no load balancer"
       echo "besides MetalLB (servicelb is disabled), so Traefik and hub-bridge would never get an address."
-      echo "Set aside a range outside your DHCP scope, then run:"
+      echo "Nothing has been installed. Set aside a range outside your DHCP scope, then run:"
       echo "  echo yes > .config/metallb && ./arcuscmd.sh setup"
-      echo "configure asks for the range. On a cluster whose provider gives LoadBalancer Services their"
-      echo "addresses, run './arcuscmd.sh configure', 'install' and 'apply' instead of setup."
+      echo "configure asks for the range, unless .config/subnet already has one. On a cluster whose provider"
+      echo "gives LoadBalancer Services their addresses, run './arcuscmd.sh configure', 'install' and 'apply'"
+      echo "instead of setup."
       exit 1
       ;;
   esac
+}
+
+# How to turn MetalLB on, for the messages that find it off
+function _metallb_enable_steps() {
+  echo "To turn MetalLB on, set aside a range outside your DHCP scope, then run:"
+  echo "  echo yes > .config/metallb"
+  echo "  ./arcuscmd.sh configure    (asks for the range, unless .config/subnet already has one)"
+  echo "  ./arcuscmd.sh install && ./arcuscmd.sh apply"
+}
+
+# setup's EXIT trap once k3s is installed: a failed setup is finished with
+# install and apply, since setup again would run the k3s installer again
+function _setup_failed_hint() {
+  local rc=$?
+  [[ $rc -ne 0 ]] || return 0
+  echo ""
+  echo "Setup stopped. Once the cause above is fixed, finish with './arcuscmd.sh install' and then"
+  echo "'./arcuscmd.sh apply'; running setup again would run the k3s installer again."
 }
 
 # Wait until the admission webhook that checks the manifest on stdin accepts it,
@@ -165,26 +188,35 @@ function _wait_for_webhook() {
   done
 }
 
-# Wait for the rollout of $2 in namespace $1, saying what to look at if it doesn't finish
+# Wait for the rollout of $2 in namespace $1. kubectl's progress goes to stdout
+# as usual; its error is kept to tell a rollout that didn't finish from one
+# that couldn't be followed at all (not found, API errors).
 function _wait_for_rollout() {
-  if ! $KUBECTL rollout status -n "$1" "$2" --timeout=180s; then
-    echo "$2 in $1 isn't ready after 3 minutes. Check: kubectl get pods -n $1"
-    return 1
+  local err
+  if { err=$($KUBECTL rollout status -n "$1" "$2" --timeout=180s 2>&1 >&3 3>&-); } 3>&1; then
+    return 0
   fi
+  if [[ "$err" == *"timed out"* || "$err" == *"deadline exceeded"* ]]; then
+    echo "$2 in $1 isn't ready after 3 minutes. Check: kubectl get pods -n $1"
+  else
+    echo "Couldn't follow the rollout of $2 in $1: ${err}"
+  fi
+  return 1
 }
 
 function install_metallb() {
   if [[ "${ARCUS_METALLB:-no}" != "yes" ]]; then
-    echo "Skipping MetalLB: .config/metallb isn't yes. To turn it on, write yes there and run"
-    echo "'./arcuscmd.sh configure', which asks for its address range."
+    echo "Skipping MetalLB: .config/metallb isn't yes."
+    _metallb_enable_steps
     return 0
   fi
 
   $KUBECTL apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
-  # apply's address pool goes through the webhook the controller serves
+  # apply's address pool goes through the webhook the controller serves. The
+  # speakers (one per node) only announce addresses, so they aren't waited for:
+  # one NotReady node would hold install up.
   echo "Waiting for MetalLB..."
   _wait_for_rollout metallb-system deployment/controller
-  _wait_for_rollout metallb-system daemonset/speaker
   _wait_for_webhook MetalLB <<'EOF'
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
@@ -220,30 +252,37 @@ function install_certmanager() {
   for d in cert-manager cert-manager-cainjector cert-manager-webhook; do
     _wait_for_rollout cert-manager deployment/"$d"
   done
+  # A ClusterIssuer, as apply creates: the webhook skips namespaces labelled
+  # cert-manager.io/disable-validation, which older installs gave cert-manager's
   _wait_for_webhook cert-manager <<'EOF'
 apiVersion: cert-manager.io/v1
-kind: Issuer
+kind: ClusterIssuer
 metadata:
   name: arcus-webhook-check
-  namespace: cert-manager
 spec:
   selfSigned: {}
 EOF
 }
 
-# With MetalLB off, say so when this is a k3s running without servicelb (as
-# setup_k3s installs it) and Traefik's Service has no address, since then
-# nothing will give Traefik or hub-bridge one.
-function _warn_no_load_balancer() {
+# True on a k3s running without servicelb (as setup_k3s installs it) whose
+# Traefik Service has no address: with MetalLB off, nothing will give Traefik
+# or hub-bridge one. False wherever kubectl can't tell.
+function _no_load_balancer() {
   local node_args
-  node_args=$($KUBECTL get nodes -o jsonpath='{.items[*].metadata.annotations.k3s\.io/node-args}' 2>/dev/null) || return 0
-  grep -qE '"--disable(=|",")[^"]*servicelb' <<< "$node_args" || return 0
-  [[ -z "$($KUBECTL get service -n kube-system traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)" ]] || return 0
-  echo ""
-  echo "Warning: nothing in this cluster gives LoadBalancer Services an address. k3s runs with servicelb"
-  echo "disabled and .config/metallb isn't yes, so Traefik (80/443) and hub-bridge (8082) stay Pending."
-  echo "Set aside a range outside your DHCP scope for MetalLB, then run:"
-  echo "  echo yes > .config/metallb && ./arcuscmd.sh configure && ./arcuscmd.sh install && ./arcuscmd.sh apply"
+  node_args=$($KUBECTL get nodes -o jsonpath='{.items[*].metadata.annotations.k3s\.io/node-args}' 2>/dev/null) || return 1
+  grep -qE '"--disable(=|",")[^"]*servicelb' <<< "$node_args" || return 1
+  [[ -z "$($KUBECTL get service -n kube-system traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)" ]]
+}
+
+# Warn, after install or apply, when MetalLB is off and nothing else will give
+# Traefik and hub-bridge their addresses
+function _warn_no_load_balancer() {
+  if [[ "${ARCUS_METALLB:-}" != "yes" ]] && _no_load_balancer; then
+    echo ""
+    echo "Warning: nothing in this cluster gives LoadBalancer Services an address. k3s runs with servicelb"
+    echo "disabled and .config/metallb isn't yes, so Traefik (80/443) and hub-bridge (8082) stay Pending."
+    _metallb_enable_steps
+  fi
 }
 
 function install() {
@@ -268,7 +307,7 @@ function install() {
         ;;
     esac
   done
-  if [[ $# -eq 0 && "${ARCUS_METALLB:-}" != "yes" ]]; then
+  if [[ $# -eq 0 ]]; then
     _warn_no_load_balancer
   fi
 }

@@ -444,8 +444,15 @@ function verify_config() {
   # metallb config
   if [[ -f "$ARCUS_CONFIGDIR/metallb" ]]; then
     echo "  OK:      .config/metallb = $(cat "$ARCUS_CONFIGDIR/metallb")"
+  elif [[ "${ARCUS_METALLB:-}" == "yes" ]]; then
+    echo "  DEFAULT: .config/metallb (yes, since .config/subnet is set)"
   else
-    echo "  DEFAULT: .config/metallb (MetalLB not configured — run configure to set)"
+    echo "  DEFAULT: .config/metallb (not set, so MetalLB is off; configure asks)"
+  fi
+  if [[ "${ARCUS_METALLB:-}" != "yes" ]] && _no_load_balancer; then
+    echo "  WARNING: MetalLB is off and k3s runs without servicelb, so Traefik and hub-bridge have no address"
+    _metallb_enable_steps | sed 's/^/           /'
+    warnings=$((warnings + 1))
   fi
 
   # Optional config files

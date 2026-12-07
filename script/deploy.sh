@@ -515,12 +515,13 @@ function _run_schema_jobs_in() {
 # there: cert-manager (the ClusterIssuers) and, with .config/metallb yes, MetalLB
 # (the address pool). Without them kubectl fails partway through apply.
 function _require_installed() {
-  local crds=(clusterissuers.cert-manager.io) found missing="" crd
+  local crds=(clusterissuers.cert-manager.io) names=cert-manager found missing="" crd
   if [[ "${ARCUS_METALLB:-}" == "yes" ]]; then
     crds+=(ipaddresspools.metallb.io)
+    names+=" and MetalLB"
   fi
   if ! found=$($KUBECTL get crd "${crds[@]}" --ignore-not-found -o name); then
-    echo "Error: could not ask the cluster whether cert-manager and MetalLB are installed."
+    echo "Error: could not check the cluster for ${names}."
     exit 1
   fi
   for crd in "${crds[@]}"; do
@@ -737,6 +738,8 @@ function apply() {
 
   mkdir -p "$ROOT/.cache"
   git -C "$ROOT" rev-parse HEAD > "$ROOT/.cache/last-applied-rev"
+
+  _warn_no_load_balancer
 }
 
 # Move deployment $1 onto image tag $2 if one is given, or restart it, and wait

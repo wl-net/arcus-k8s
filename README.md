@@ -55,7 +55,7 @@ Simply execute:
 
 `./arcuscmd.sh setup`
 
-and choose "local". It asks its questions first, then installs k3s, MetalLB, Traefik and cert-manager, and deploys Arcus.
+and choose "local". It asks its questions first, then installs k3s, MetalLB, Traefik and cert-manager, and deploys Arcus. If it stops after installing k3s, fix the cause and finish with `./arcuscmd.sh install` and then `./arcuscmd.sh apply`; running `setup` again would run the k3s installer again.
 
 ## Configuring networking
 
@@ -241,7 +241,7 @@ You can also write the files directly:
 | `cert-issuer` | Yes | `staging` or `production` |
 | `overlay-name` | Yes | Kustomize overlay to use (e.g. `local-production-cluster`) |
 | `subnet` | MetalLB only | MetalLB IP range (e.g. `192.168.1.200-192.168.1.207`) |
-| `metallb` | On k3s | `yes` or `no` — MetalLB gives Traefik and hub-bridge their addresses; required on k3s (`setup` writes `yes`), `no` only where the cluster's provider does that |
+| `metallb` | On k3s | `yes` or `no` — MetalLB gives Traefik and hub-bridge their addresses; required on k3s (`setup` writes `yes`), `no` only where the cluster's provider does that. Without the file, a set `subnet` counts as `yes` |
 | `proxy-real-ip` | Optional | Upstream proxy IP/subnet for PROXY protocol (e.g. `192.168.1.1/32`) |
 | `cassandra-host` | Yes | Cassandra contact points, comma-separated (e.g. `10.0.0.10,10.0.0.11`) |
 | `zookeeper-host` | Yes | ZooKeeper connect string, every ensemble member comma-separated (e.g. `10.0.0.30:2181,10.0.0.31:2181,10.0.0.32:2181`); with one member listed, the services lose their sessions whenever it is away |
