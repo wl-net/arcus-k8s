@@ -1,17 +1,19 @@
 # Envoy configuration for the egress proxy (config/egress/egress-proxy.yaml):
 # the way out of the cluster for the Arcus services that call third-party
-# APIs. It takes HTTPS CONNECT only; plain HTTP is refused.
+# APIs. It takes HTTPS CONNECT to port 443 only; plain HTTP is refused.
 #
 # The hosts in the "listed" virtual host are the destinations we expect.
 # Anything else lands in "unlisted", which is still forwarded for now, and
 # logged, so the Egress To Unlisted Host alert names what would be refused
-# before the proxy starts refusing it.
+# before the proxy starts refusing it. Internal destinations (route
+# "internal") and ports other than 443 (route "not-443") are refused already.
 #
 # Every connection is logged in logfmt when it closes, e.g.
 #   {app="egress-proxy"} | logfmt | route="unlisted"
 admin:
   # Loopback only: the admin interface can stop the proxy. The stats listener
-  # below serves the two paths Prometheus and the kubelet need.
+  # below serves the two paths Prometheus and the kubelet need, and the
+  # "internal" routes refuse a CONNECT to 127.0.0.1:9901.
   address:
     socket_address:
       address: 127.0.0.1
@@ -48,8 +50,15 @@ static_resources:
                   inline_string: "level=info msg=connect destination=%REQ(:AUTHORITY)% route=%ROUTE_NAME% code=%RESPONSE_CODE% flags=%RESPONSE_FLAGS% client=%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT% upstream=%UPSTREAM_HOST% sent=%BYTES_SENT% received=%BYTES_RECEIVED% duration_ms=%DURATION%\n"
           route_config:
             name: egress
+            # Envoy picks the virtual host by the whole CONNECT target, port
+            # included, and an exact domain wins over "*". So only the listed
+            # targets reach "listed"; every other one, internal or on another
+            # port, lands in "unlisted", whose first routes refuse it.
             virtual_hosts:
             - name: listed
+              # Public names on :443 only. "listed" skips the "internal" and
+              # "not-443" checks, so an internal name or another port added
+              # here would be forwarded.
               domains:
               # Twilio: SMS and voice calls (notification-services)
               - api.twilio.com:443
@@ -68,6 +77,75 @@ static_resources:
             - name: unlisted
               domains: ["*"]
               routes:
+              # Refused: targets in the pod, the cluster, the node or the site
+              # networks, Envoy's own admin interface among them. These match
+              # the name as written; a public name that resolves to an internal
+              # address still passes, but only to port 443. Envoy refuses a
+              # regex whose RE2 program size is over 100 (these are 76, 71 and
+              # 48); ./arcuscmd.sh validate catches that.
+              #
+              # Single-label names (/etc/hosts and CoreDNS's node names answer
+              # those, localhost among them) and suffixes that are never public:
+              # .localhost, .local (.cluster.local, mDNS), .svc, .pod, .internal,
+              # .lan, .home.arpa, .localdomain
+              - name: internal
+                match:
+                  connect_matcher: {}
+                  headers:
+                  - name: ":authority"
+                    string_match:
+                      safe_regex:
+                        regex: '[A-Za-z0-9_-]+\.?:[0-9]+|(?:[A-Za-z0-9_-]+\.)+(?i:localhost|local|localdomain|internal|lan|home\.arpa|svc|pod)\.?:[0-9]+'
+                direct_response:
+                  status: 403
+              # Short Service names (kubernetes.default) in the namespaces that
+              # have Services
+              - name: internal
+                match:
+                  connect_matcher: {}
+                  headers:
+                  - name: ":authority"
+                    string_match:
+                      safe_regex:
+                        regex: '(?:[A-Za-z0-9_-]+\.)+(?i:default|kube-system|cert-manager|metallb-system)\.?:[0-9]+'
+                direct_response:
+                  status: 403
+              # IPv4 loopback, 0.0.0.0/8, private (10/8, 172.16/12, 192.168/16),
+              # link-local (169.254/16) and CGNAT (100.64/10) addresses
+              - name: internal
+                match:
+                  connect_matcher: {}
+                  headers:
+                  - name: ":authority"
+                    string_match:
+                      safe_regex:
+                        regex: '(?:0|10|127|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168|169\.254|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9.]*:[0-9]+'
+                direct_response:
+                  status: 403
+              # Every IPv6 literal: names resolve to IPv4 only here, and
+              # IPv4-mapped forms such as [::ffff:127.0.0.1] reach IPv4 addresses
+              - name: internal
+                match:
+                  connect_matcher: {}
+                  headers:
+                  - name: ":authority"
+                    string_match:
+                      prefix: "["
+                direct_response:
+                  status: 403
+              # Anything but a host name or IPv4 address on port 443 (empty
+              # labels, as in .kubernetes.default.svc.cluster.local, included)
+              - name: not-443
+                match:
+                  connect_matcher: {}
+                  headers:
+                  - name: ":authority"
+                    string_match:
+                      safe_regex:
+                        regex: '(?:[A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]+\.?:443'
+                    invert_match: true
+                direct_response:
+                  status: 403
               # To refuse unlisted hosts, replace this route's "route" with
               # direct_response: {status: 403}
               - name: unlisted
@@ -85,12 +163,22 @@ static_resources:
                 direct_response:
                   status: 403
           http_filters:
+          # The DNS cache settings here and in the cluster below must match
           - name: envoy.filters.http.dynamic_forward_proxy
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
               dns_cache_config:
                 name: egress
                 dns_lookup_family: V4_ONLY
+                # Names are resolved as written. The pod's DNS search path would
+                # complete short names into cluster names the "internal" routes
+                # can't list, such as <pod>.client-bridge (a headless Service).
+                typed_dns_resolver_config:
+                  name: envoy.network.dns_resolver.cares
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig
+                    dns_resolver_options:
+                      no_default_search_domain: true
           - name: envoy.filters.http.router
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -143,6 +231,12 @@ static_resources:
         dns_cache_config:
           name: egress
           dns_lookup_family: V4_ONLY
+          typed_dns_resolver_config:
+            name: envoy.network.dns_resolver.cares
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig
+              dns_resolver_options:
+                no_default_search_domain: true
   - name: admin
     connect_timeout: 1s
     type: STATIC

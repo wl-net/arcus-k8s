@@ -1556,7 +1556,7 @@
       "id": 40,
       "type": "timeseries",
       "title": "Egress Proxy Connections (/s)",
-      "description": "Connections the egress proxy opened, by whether the host is on its allowlist (config/extrafiles/egress-proxy.yaml), and requests it refused (plain HTTP, and unlisted hosts once it refuses them). Unlisted hosts are still forwarded for now; Egress Destinations names them.",
+      "description": "Connections the egress proxy opened, by whether the host is on its allowlist (config/extrafiles/egress-proxy.yaml), and requests it refused (plain HTTP, internal destinations, ports other than 443, and unlisted hosts once it refuses them). Unlisted hosts are still forwarded for now; Egress Destinations names them.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1669,7 +1669,7 @@
       "id": 41,
       "type": "timeseries",
       "title": "Egress Destinations (per 15m)",
-      "description": "Connections through the egress proxy by destination, from its access log; a connection is logged when it closes. Egress To Unlisted Host fires on any unlisted one.",
+      "description": "Connections through the egress proxy by destination and route, from its access log; a connection is logged when it closes. Refused CONNECTs show with route internal or not-443. Egress To Unlisted Host fires on any unlisted one.",
       "datasource": {
         "type": "loki",
         "uid": "loki"

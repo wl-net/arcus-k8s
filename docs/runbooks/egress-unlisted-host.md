@@ -21,6 +21,18 @@ client that shouldn't be calling out at all.
 The alert names the host (`destination`) but not who called it; the log
 line has the client's pod address.
 
+Some requests are refused already, with a 403, and don't raise this alert.
+Route `internal` refuses a CONNECT to loopback, 0.0.0.0/8, private,
+link-local and CGNAT addresses, to any IPv6 literal, to single-label names,
+to names under `.localhost`, `.svc`, `.pod`, `.local` (`.cluster.local`),
+`.internal`, `.lan`, `.home.arpa` and `.localdomain`, and to short Service
+names such as `kubernetes.default`. Route `not-443` refuses anything but a
+host name or IPv4 address on 443: other ports, and 443 targets with empty
+labels or characters outside `A-Z a-z 0-9 _ . -`. These checks apply only
+to targets that aren't listed. The proxy decides on the name as written, so
+a public name that resolves to an internal address is forwarded as unlisted
+(to port 443 only).
+
 ## Confirm
 
 In Grafana Explore (Loki):
@@ -37,7 +49,16 @@ kubectl get pods -o wide | grep <client IP>
 ```
 
 The Egress Destinations panel on the Arcus Cluster dashboard shows every
-host the proxy has carried traffic to, listed or not.
+host the proxy has carried traffic to, listed or not, and the refused ones.
+To see only the refusals:
+
+```
+{app="egress-proxy"} | logfmt | route=~"internal|not-443"
+```
+
+Nothing should ask the proxy for those. A refusal is a service sending an
+internal call through the proxy, a third-party API on another port, or a
+pod probing the network.
 
 ## Fix
 
@@ -49,6 +70,13 @@ host the proxy has carried traffic to, listed or not.
   time.
 - A call that shouldn't happen: find what makes it in the service's logs
   (`./arcuscmd.sh logs <app>`) and turn the feature off.
+- A refused call (`internal` or `not-443`): don't add the target to the
+  list. `listed` skips these checks, so an internal name or another port
+  there would be forwarded; the list takes public names on `:443` only. An
+  internal host must bypass the proxy: add it to the service's
+  `-Dhttp.nonProxyHosts`, as notification-services does for `*.svc` and
+  `*.cluster.local`. A third-party API on a port other than 443 is a change
+  to the proxy's rules, not a list entry.
 
 ## Related alerts
 
