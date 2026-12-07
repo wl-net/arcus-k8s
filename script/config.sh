@@ -102,23 +102,19 @@ function configure() {
     fi
   fi
 
+  # Works without a cluster (configure runs before k3s and install): kubectl
+  # failing reads as MetalLB not running
   if [[ -z "${ARCUS_METALLB:-}" ]]; then
-    # Auto-detect: if MetalLB is already running, default to yes and read its subnet
+    # Auto-detect: if MetalLB is already running, default to yes
     if $KUBECTL get deployment -n metallb-system controller &>/dev/null; then
       ARCUS_METALLB="yes"
       echo "MetalLB detected in cluster — enabling automatically."
-      if [[ "$ARCUS_SUBNET" == "unconfigured" ]]; then
-        local detected_subnet
-        detected_subnet=$($KUBECTL get ipaddresspool -n metallb-system arcus-pool -o jsonpath='{.spec.addresses[0]}' 2>/dev/null) || true
-        if [[ -n "$detected_subnet" ]]; then
-          ARCUS_SUBNET="$detected_subnet"
-          echo "  Using existing subnet: $ARCUS_SUBNET"
-          echo "$ARCUS_SUBNET" > "$ARCUS_CONFIGDIR/subnet"
-        fi
-      fi
     else
       local use_metallb
-      prompt use_metallb "Do you need MetalLB for load balancer IPs? [yes/no]:"
+      echo "MetalLB gives Traefik (80/443) and hub-bridge (8082) addresses from a range you set aside."
+      echo "Answer yes on k3s installed by './arcuscmd.sh k3s', which has no other load balancer;"
+      echo "no only if your cluster's provider gives LoadBalancer Services their addresses."
+      prompt use_metallb "Use MetalLB? [yes/no]:"
       if [[ "$use_metallb" == "yes" ]]; then
         ARCUS_METALLB="yes"
       else
@@ -129,9 +125,17 @@ function configure() {
   fi
 
   if [[ "$ARCUS_METALLB" == "yes" && "$ARCUS_SUBNET" == "unconfigured" ]]; then
-    echo "MetalLB requires a pre-defined subnet for services to be served behind. This subnet must be unallocated (e.g. no IP addresses are used, *and* reserved for static clients)."
-    echo "Examples: 192.168.1.200/29, 192.168.1.200-192.168.1.207"
-    prompt ARCUS_SUBNET "Please enter your subnet for Arcus services to be exposed on (or set ARCUS_SUBNET): "
+    # A cluster already running MetalLB has the range in Arcus's address pool
+    local detected_subnet
+    detected_subnet=$($KUBECTL get ipaddresspool -n metallb-system arcus-pool -o jsonpath='{.spec.addresses[0]}' 2>/dev/null) || true
+    if [[ -n "$detected_subnet" ]]; then
+      ARCUS_SUBNET="$detected_subnet"
+      echo "  Using existing subnet: $ARCUS_SUBNET"
+    else
+      echo "MetalLB requires a pre-defined subnet for services to be served behind. This subnet must be unallocated (e.g. no IP addresses are used, *and* reserved for static clients)."
+      echo "Examples: 192.168.1.200/29, 192.168.1.200-192.168.1.207"
+      prompt ARCUS_SUBNET "Please enter your subnet for Arcus services to be exposed on (or set ARCUS_SUBNET): "
+    fi
     echo "$ARCUS_SUBNET" > "$ARCUS_CONFIGDIR/subnet"
   fi
 

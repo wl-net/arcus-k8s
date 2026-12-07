@@ -35,7 +35,7 @@ if [[ ${1:-help} != 'help' && ${1:-help} != 'setup' && ${1:-help} != 'configure'
   fi
 fi
 
-if [[ ${1:-help} != 'help' && ${1:-help} != 'setup' && ${1:-help} != 'configure' && ${1:-help} != 'verifyconfig' && ${1:-help} != 'shell-setup' && ${1:-help} != 'validate' && ${1:-help} != 'k3s' && ${1:-help} != 'install' && ${1:-help} != 'drain' && ${1:-help} != 'resume' && ${1:-help} != 'auto-resume' ]]; then
+if [[ ${1:-help} != 'help' && ${1:-help} != 'setup' && ${1:-help} != 'configure' && ${1:-help} != 'verifyconfig' && ${1:-help} != 'shell-setup' && ${1:-help} != 'validate' && ${1:-help} != 'k3s' && ${1:-help} != 'drain' && ${1:-help} != 'resume' && ${1:-help} != 'auto-resume' ]]; then
   require_config
 fi
 
@@ -44,11 +44,12 @@ function print_available() {
 arcuscmd: manage your arcus deployment
 
 Setup:
-  setup               Setup a new instance of Arcus
+  setup               Setup a new instance of Arcus (configure, k3s, install, apply)
+  configure           Configure Arcus by answering a few questions
   k3s                 Install or upgrade k3s
   install [component] Install/upgrade infrastructure (metallb, traefik, cert-manager)
-                        Installs all if none specified
-  configure           Configure Arcus by answering a few questions
+                        Installs all if none specified (MetalLB when .config/metallb
+                        is yes); waits until MetalLB and cert-manager are ready
   shell-setup         Add 'arcuscmd' shortcut to your shell config
 
 Deploy:
@@ -135,16 +136,18 @@ setup)
   fi
 
   if [[ $answer == 'local' ]]; then
+    # configure first: install reads .config/metallb and proxy-real-ip
+    require_local_metallb
+    configure
     setup_k3s
     setup_helm
     install
-    configure
     apply
     info
   else
     echo "For cloud deployments, ensure kubectl is configured to point at your cluster, then run:"
+    echo "  ./arcuscmd.sh configure   (answer no to MetalLB if your provider gives LoadBalancer Services addresses)"
     echo "  ./arcuscmd.sh install"
-    echo "  ./arcuscmd.sh configure"
     echo "  ./arcuscmd.sh apply"
   fi
   ;;

@@ -8,12 +8,12 @@ Kubernetes deployment infrastructure for [Arcus Smart Home](https://github.com/a
 
 ```bash
 # Local deployment (k3s)
-./arcuscmd.sh setup              # Interactive first-time setup (installs k3s, configures, deploys)
+./arcuscmd.sh setup              # Interactive first-time setup (configures, installs k3s and infrastructure, deploys)
 
 # Or step by step / cloud deployment
+./arcuscmd.sh configure          # Configure domain, secrets, external services, and MetalLB
 ./arcuscmd.sh k3s                # Install k3s (skip for cloud)
-./arcuscmd.sh install            # Install infrastructure (traefik, cert-manager)
-./arcuscmd.sh configure          # Configure domain, secrets, and external services
+./arcuscmd.sh install            # Install infrastructure (MetalLB if enabled, traefik, cert-manager)
 ./arcuscmd.sh apply              # Provision the database schemas, then deploy Arcus to the cluster
 
 # Day-to-day
@@ -23,6 +23,8 @@ Kubernetes deployment infrastructure for [Arcus Smart Home](https://github.com/a
 ./arcuscmd.sh status             # Show services, builds, certs, and infrastructure versions
 ./arcuscmd.sh help               # List all commands
 ```
+
+`install` reads `.config/`, so `configure` comes first. `apply` stops before changing anything if `install` hasn't put cert-manager, and MetalLB when it's enabled, in the cluster.
 
 # Prerequisites
 
@@ -39,7 +41,7 @@ Notifications use Twilio for voice calls and Mailgun for email. `./arcuscmd.sh c
 Only the latest version of this project is supported. To stay current:
 
 1. **Pull changes:** `./arcuscmd.sh update`
-2. **Upgrade infrastructure** (traefik, cert-manager): `./arcuscmd.sh install`
+2. **Upgrade infrastructure** (MetalLB when enabled, traefik, cert-manager): `./arcuscmd.sh install`
 3. **Apply configuration:** `./arcuscmd.sh apply`
 4. **Restart services** to pick up new images: `./arcuscmd.sh deploy`
 
@@ -53,11 +55,13 @@ Simply execute:
 
 `./arcuscmd.sh setup`
 
-and choose "local" and then "k3s"
+and choose "local". It asks its questions first, then installs k3s, MetalLB, Traefik and cert-manager, and deploys Arcus.
 
 ## Configuring networking
 
 In order to access the Arcus UI and connect a hub, you will need to configure your network. You have some options when it comes to this. If you are operating in a home environment (e.g. you have NAT and you're behind a gateway), then you have Arcus run a "LoadBalancer" on your local network. For this configuration, you will need to exclude a region of your network from DHCP. For example, if you are using the 192.168.1.1/24 subnet, then you should configure DHCP to assign addresses between 192.168.1.2-192.168.1.150, and use 192.168.151-192.168.155 for Arcus.
+
+The k3s that `./arcuscmd.sh k3s` installs has no load balancer of its own: its servicelb is disabled, since it would hide every client's address from Traefik. On k3s, Arcus therefore needs MetalLB, and `setup` turns it on. Answer no to MetalLB in `./arcuscmd.sh configure` only on a cluster whose provider gives LoadBalancer Services their addresses.
 
 Once you have configured this, and Arcus is running you should check to see which IP addresses in that space are actually being used. You can either do this via kubectl, or with the `info` utility in arcuscmd.
 
@@ -237,7 +241,7 @@ You can also write the files directly:
 | `cert-issuer` | Yes | `staging` or `production` |
 | `overlay-name` | Yes | Kustomize overlay to use (e.g. `local-production-cluster`) |
 | `subnet` | MetalLB only | MetalLB IP range (e.g. `192.168.1.200-192.168.1.207`) |
-| `metallb` | Optional | `yes` or `no` — enable MetalLB for load balancer IPs |
+| `metallb` | On k3s | `yes` or `no` — MetalLB gives Traefik and hub-bridge their addresses; required on k3s (`setup` writes `yes`), `no` only where the cluster's provider does that |
 | `proxy-real-ip` | Optional | Upstream proxy IP/subnet for PROXY protocol (e.g. `192.168.1.1/32`) |
 | `cassandra-host` | Yes | Cassandra contact points, comma-separated (e.g. `10.0.0.10,10.0.0.11`) |
 | `zookeeper-host` | Yes | ZooKeeper connect string, every ensemble member comma-separated (e.g. `10.0.0.30:2181,10.0.0.31:2181,10.0.0.32:2181`); with one member listed, the services lose their sessions whenever it is away |

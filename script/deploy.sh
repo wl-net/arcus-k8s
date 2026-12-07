@@ -511,6 +511,33 @@ function _run_schema_jobs_in() {
   _wait_schema_jobs "${to_run[@]}"
 }
 
+# Stop, before apply changes anything, if what install puts in the cluster isn't
+# there: cert-manager (the ClusterIssuers) and, with .config/metallb yes, MetalLB
+# (the address pool). Without them kubectl fails partway through apply.
+function _require_installed() {
+  local crds=(clusterissuers.cert-manager.io) found missing="" crd
+  if [[ "${ARCUS_METALLB:-}" == "yes" ]]; then
+    crds+=(ipaddresspools.metallb.io)
+  fi
+  if ! found=$($KUBECTL get crd "${crds[@]}" --ignore-not-found -o name); then
+    echo "Error: could not ask the cluster whether cert-manager and MetalLB are installed."
+    exit 1
+  fi
+  for crd in "${crds[@]}"; do
+    if [[ $'\n'"$found"$'\n' != *"/${crd}"$'\n'* ]]; then
+      case "$crd" in
+        *.cert-manager.io) missing+="${missing:+ and }cert-manager" ;;
+        *.metallb.io)      missing+="${missing:+ and }MetalLB (.config/metallb is yes)" ;;
+      esac
+    fi
+  done
+  if [[ -n "$missing" ]]; then
+    echo "Error: the cluster doesn't have ${missing} installed."
+    echo "Run './arcuscmd.sh install', then apply again; nothing has been changed."
+    exit 1
+  fi
+}
+
 function apply() {
   # Apply the configuration
   load
@@ -529,6 +556,12 @@ function apply() {
     echo "run './arcuscmd.sh configure' or write their hosts to .config/ directly."
     exit 1
   fi
+  if [[ "${ARCUS_METALLB:-}" == "yes" && -z "${ARCUS_SUBNET-}" ]]; then
+    echo "Error: MetalLB is enabled but .config/subnet, its address range, is empty."
+    echo "Run './arcuscmd.sh configure', which asks for it."
+    exit 1
+  fi
+  _require_installed
 
   mkdir -p "overlays/${ARCUS_OVERLAY_NAME}-local"
 

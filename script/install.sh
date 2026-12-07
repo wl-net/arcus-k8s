@@ -120,13 +120,81 @@ function setup_shell() {
   echo "Added arcuscmd to $rcfile — run 'source $rcfile' or open a new terminal to use it."
 }
 
+# The k3s that setup_k3s installs runs with servicelb disabled, so MetalLB is
+# the only thing that gives Traefik (80/443) and hub-bridge (8082) addresses.
+# servicelb isn't offered instead: its pods masquerade every connection, so
+# Traefik would see one address for every client and PROXY protocol from
+# proxy-real-ip would arrive from the wrong address, and it would fight MetalLB
+# over the addresses on a cluster that later turned MetalLB on. setup turns
+# MetalLB on for configure (which then asks for the range) and stops if
+# .config/metallb turns it off.
+function require_local_metallb() {
+  load
+  case "${ARCUS_METALLB:-}" in
+    yes) ;;
+    '')
+      echo "This k3s has no load balancer of its own, so Arcus uses MetalLB to give Traefik (80/443)"
+      echo "and hub-bridge (8082) addresses from a range you set aside; configure asks for it."
+      echo yes > "$ARCUS_CONFIGDIR/metallb"
+      ;;
+    *)
+      echo "Error: .config/metallb is '${ARCUS_METALLB}', but the k3s that setup installs has no load balancer"
+      echo "besides MetalLB (servicelb is disabled), so Traefik and hub-bridge would never get an address."
+      echo "Set aside a range outside your DHCP scope, then run:"
+      echo "  echo yes > .config/metallb && ./arcuscmd.sh setup"
+      echo "configure asks for the range. On a cluster whose provider gives LoadBalancer Services their"
+      echo "addresses, run './arcuscmd.sh configure', 'install' and 'apply' instead of setup."
+      exit 1
+      ;;
+  esac
+}
+
+# Wait until the admission webhook that checks the manifest on stdin accepts it,
+# as a server-side dry run, which creates nothing. A webhook's pod can be Ready
+# before the API server can reach it or trusts its certificate, and an apply in
+# that window fails.
+function _wait_for_webhook() {
+  local what=$1 manifest err deadline=$((SECONDS + 120))
+  manifest=$(cat)
+  until err=$($KUBECTL apply --dry-run=server -f - <<< "$manifest" 2>&1 > /dev/null); do
+    if ((SECONDS >= deadline)); then
+      echo "${what}'s webhook still refuses requests after 2 minutes: ${err}"
+      return 1
+    fi
+    sleep 5
+  done
+}
+
+# Wait for the rollout of $2 in namespace $1, saying what to look at if it doesn't finish
+function _wait_for_rollout() {
+  if ! $KUBECTL rollout status -n "$1" "$2" --timeout=180s; then
+    echo "$2 in $1 isn't ready after 3 minutes. Check: kubectl get pods -n $1"
+    return 1
+  fi
+}
+
 function install_metallb() {
   if [[ "${ARCUS_METALLB:-no}" != "yes" ]]; then
-    echo "Skipping MetalLB (not enabled — run './arcuscmd.sh configure' to enable)"
+    echo "Skipping MetalLB: .config/metallb isn't yes. To turn it on, write yes there and run"
+    echo "'./arcuscmd.sh configure', which asks for its address range."
     return 0
   fi
 
   $KUBECTL apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
+  # apply's address pool goes through the webhook the controller serves
+  echo "Waiting for MetalLB..."
+  _wait_for_rollout metallb-system deployment/controller
+  _wait_for_rollout metallb-system daemonset/speaker
+  _wait_for_webhook MetalLB <<'EOF'
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: arcus-webhook-check
+  namespace: metallb-system
+spec:
+  addresses:
+  - 192.0.2.1/32
+EOF
 }
 
 function install_traefik() {
@@ -145,6 +213,37 @@ function install_traefik() {
 
 function install_certmanager() {
   $KUBECTL apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
+  # apply's ClusterIssuers go through cert-manager's webhook, which takes a
+  # while to come up on a new cluster
+  echo "Waiting for cert-manager..."
+  local d
+  for d in cert-manager cert-manager-cainjector cert-manager-webhook; do
+    _wait_for_rollout cert-manager deployment/"$d"
+  done
+  _wait_for_webhook cert-manager <<'EOF'
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: arcus-webhook-check
+  namespace: cert-manager
+spec:
+  selfSigned: {}
+EOF
+}
+
+# With MetalLB off, say so when this is a k3s running without servicelb (as
+# setup_k3s installs it) and Traefik's Service has no address, since then
+# nothing will give Traefik or hub-bridge one.
+function _warn_no_load_balancer() {
+  local node_args
+  node_args=$($KUBECTL get nodes -o jsonpath='{.items[*].metadata.annotations.k3s\.io/node-args}' 2>/dev/null) || return 0
+  grep -qE '"--disable(=|",")[^"]*servicelb' <<< "$node_args" || return 0
+  [[ -z "$($KUBECTL get service -n kube-system traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)" ]] || return 0
+  echo ""
+  echo "Warning: nothing in this cluster gives LoadBalancer Services an address. k3s runs with servicelb"
+  echo "disabled and .config/metallb isn't yes, so Traefik (80/443) and hub-bridge (8082) stay Pending."
+  echo "Set aside a range outside your DHCP scope for MetalLB, then run:"
+  echo "  echo yes > .config/metallb && ./arcuscmd.sh configure && ./arcuscmd.sh install && ./arcuscmd.sh apply"
 }
 
 function install() {
@@ -152,6 +251,10 @@ function install() {
   local targets=("$@")
   if [[ ${#targets[@]} -eq 0 ]]; then
     targets=(traefik cert-manager)
+    # MetalLB first, so Traefik's Service gets its address as soon as it can
+    if [[ "${ARCUS_METALLB:-}" == "yes" ]]; then
+      targets=(metallb "${targets[@]}")
+    fi
   fi
   for target in "${targets[@]}"; do
     case "$target" in
@@ -165,4 +268,7 @@ function install() {
         ;;
     esac
   done
+  if [[ $# -eq 0 && "${ARCUS_METALLB:-}" != "yes" ]]; then
+    _warn_no_load_balancer
+  fi
 }
