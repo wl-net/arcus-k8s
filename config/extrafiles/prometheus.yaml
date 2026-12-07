@@ -134,11 +134,18 @@ scrape_configs:
   - source_labels: [__meta_kubernetes_pod_name]
     target_label: pod
 
-# Container start times from each node's kubelet (cAdvisor), proxied through the API
-# server. Only container_start_time_seconds for the default namespace is kept.
+# Container start times from each node's kubelet (cAdvisor), scraped from the
+# kubelet's own port: node discovery sets the address to the node's InternalIP and
+# kubelet port (10250). The kubelet checks the token with the API server and
+# authorizes /metrics/cadvisor as nodes/metrics (clusterrole.yaml). k3s signs the
+# kubelet's serving certificate, which names the node's IPs, with the same server
+# CA the pod gets as ca.crt. Not through the API server's node proxy: that needs
+# nodes/proxy, which also reaches the kubelet's exec endpoint. Only
+# container_start_time_seconds for the default namespace is kept.
 - job_name: 'kubelet-cadvisor'
   scrape_interval: 60s
   scheme: https
+  metrics_path: /metrics/cadvisor
   authorization:
     credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
   tls_config:
@@ -148,12 +155,6 @@ scrape_configs:
   relabel_configs:
   - source_labels: [__meta_kubernetes_node_name]
     target_label: instance
-  - target_label: __address__
-    replacement: kubernetes.default.svc:443
-  - source_labels: [__meta_kubernetes_node_name]
-    regex: (.+)
-    target_label: __metrics_path__
-    replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
   metric_relabel_configs:
   - source_labels: [__name__]
     regex: container_start_time_seconds

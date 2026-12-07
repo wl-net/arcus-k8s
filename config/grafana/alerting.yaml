@@ -1737,7 +1737,7 @@ groups:
       __dashboardUid__: arcus-cluster
       __panelId__: "30"
       summary: '{{ $labels.job }} is down'
-      description: 'Prometheus has not been able to scrape {{ $labels.job }} ({{ $labels.instance }}) for 5 minutes. Users are not affected, but the alerts that read from it are blind: with Loki or Alloy down the log alerts stop, with Grafana down nothing alerts at all (the other datacenters notice through Peer Datacenter Unreachable). First steps: kubectl get pods -l app={{ $labels.job }}, kubectl describe pod and kubectl logs for it; for cert-manager, kubectl get pods -n cert-manager; for kubelet-cadvisor, kubectl get --raw /api/v1/nodes/{{ $labels.instance }}/proxy/metrics/cadvisor.'
+      description: 'Prometheus has not been able to scrape {{ $labels.job }} ({{ $labels.instance }}) for 5 minutes. Users are not affected, but the alerts that read from it are blind: with Loki or Alloy down the log alerts stop, with Grafana down nothing alerts at all (the other datacenters notice through Peer Datacenter Unreachable). First steps: kubectl get pods -l app={{ $labels.job }}, kubectl describe pod and kubectl logs for it; for cert-manager, kubectl get pods -n cert-manager; for kubelet-cadvisor, its scrape error (lastError) from kubectl get --raw "/api/v1/namespaces/default/services/prometheus-service:9080/proxy/api/v1/targets?scrapePool=kubelet-cadvisor".'
       runbook_url: https://github.com/wl-net/arcus-k8s/blob/PLACEHOLDER_RUNBOOK_REF/docs/runbooks/monitoring-service-down.md
   - uid: pod-pending
     title: Pod Stuck Pending

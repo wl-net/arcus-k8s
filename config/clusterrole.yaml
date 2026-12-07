@@ -20,16 +20,24 @@ kind: ClusterRole
 metadata:
   name: prometheus
 rules:
-# endpoints, services and pods for kubernetes_sd_configs; nodes and
-# nodes/proxy for the kubelet-cadvisor job, which scrapes through the API server
+# endpoints, services and pods for kubernetes_sd_configs; nodes for the
+# kubelet-cadvisor job's node discovery
 - apiGroups: [""]
   resources:
   - nodes
-  - nodes/proxy
   - services
   - endpoints
   - pods
   verbs: ["get", "list", "watch"]
+# The kubelet-cadvisor job's GET on each kubelet's /metrics/cadvisor (port
+# 10250), which the kubelet authorizes as get on nodes/metrics. Never
+# nodes/proxy: the kubelet authorizes every path it has no narrower subresource
+# for as nodes/proxy, and a GET opens its exec and attach WebSockets, so it
+# would let this token run commands in any pod on the node.
+- apiGroups: [""]
+  resources:
+  - nodes/metrics
+  verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

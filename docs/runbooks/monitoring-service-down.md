@@ -32,7 +32,17 @@ kubectl describe pod <pod>
 kubectl logs <pod> --tail=50
 ```
 
-For `kubelet-cadvisor`: `kubectl get --raw /api/v1/nodes/<node>/proxy/metrics/cadvisor | head`.
+For `kubelet-cadvisor`, Prometheus scrapes each kubelet directly on port 10250
+with its own token. The error it got:
+
+```bash
+kubectl get --raw '/api/v1/namespaces/default/services/prometheus-service:9080/proxy/api/v1/targets?scrapePool=kubelet-cadvisor' \
+  | grep -o '"lastError":"[^"]*"'
+```
+
+`kubectl get --raw /api/v1/nodes/<node>/proxy/metrics/cadvisor | head` checks
+the kubelet itself, with your own (admin) credentials.
+
 For `cert-manager`: `kubectl get pods -n cert-manager`.
 
 ## Fix
@@ -50,7 +60,29 @@ For `cert-manager`: `kubectl get pods -n cert-manager`.
   `./arcuscmd.sh validate`, `./arcuscmd.sh apply`, and delete the pod if the
   rollout is stuck on the broken one.
 - cert-manager: `./arcuscmd.sh install cert-manager` reinstalls the pinned version.
-- kubelet-cadvisor: the kubelet itself; `systemctl status k3s` on the node.
+- kubelet-cadvisor, by the error:
+  - `server returned HTTP status 403 Forbidden`: the kubelet refused the
+    `prometheus` account. `kubectl auth can-i get nodes --subresource=metrics --as=system:serviceaccount:default:prometheus`
+    says no when its ClusterRole lacks `nodes/metrics`; `./arcuscmd.sh apply`
+    puts back `config/clusterrole.yaml`. Don't grant `nodes/proxy` instead: a GET
+    on it reaches the kubelet's exec endpoint.
+  - `server returned HTTP status 401 Unauthorized`: the kubelet rejected the
+    token. It checks tokens with the API server, and its errors show in
+    `journalctl -u k3s` on the node. A `prometheus` ServiceAccount recreated
+    since the pod started invalidates the pod's token;
+    `kubectl delete pod prometheus-0` gets it a new one.
+  - `x509: certificate signed by unknown authority`, or a certificate not valid for the node's IP:
+    the kubelet's serving certificate no longer chains to the cluster CA in the
+    pod's `ca.crt` (the `kube-root-ca.crt` ConfigMap), or doesn't name the
+    node's InternalIP. Compare
+    `openssl s_client -connect <node IP>:10250 </dev/null 2>/dev/null | openssl x509 -noout -issuer -ext subjectAltName`
+    with `kubectl get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' | openssl x509 -noout -subject`.
+  - `context deadline exceeded` or `connection refused` on `<node IP>:10250`:
+    the node's firewall drops (the scrape times out) or rejects pods'
+    connections to the kubelet port, or (refused) the kubelet is down. The
+    blackbox exporter tests the same path from the pod network:
+    `kubectl get --raw '/api/v1/namespaces/default/services/blackbox-exporter:9115/proxy/probe?module=tcp_connect&target=<node IP>:10250' | grep '^probe_success'`.
+  - Otherwise the kubelet itself: `systemctl status k3s` on the node.
 
 ## Related alerts
 

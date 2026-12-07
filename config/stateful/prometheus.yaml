@@ -67,7 +67,8 @@ spec:
                '--storage.tsdb.path=/prometheus-data/data', '--storage.tsdb.retention.time=30d',
                '--storage.tsdb.retention.size=4GB']
       # kubernetes_sd_configs in prometheus.yaml discovers scrape targets through
-      # the API with this account's token (clusterrole.yaml).
+      # the API with this account's token (clusterrole.yaml), and the
+      # kubelet-cadvisor job sends it to each kubelet.
       serviceAccountName: prometheus
       dnsPolicy: ClusterFirst
       restartPolicy: Always
