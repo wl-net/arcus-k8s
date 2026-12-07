@@ -79,7 +79,7 @@ Secrets are written to `secret/` and local overlay state to `overlays/<overlay>-
 ./arcuscmd.sh info           # Show DNS to IP/port mappings
 ./arcuscmd.sh check          # Test public connectivity to Arcus services
 ./arcuscmd.sh verifyconfig   # Verify all configuration and secrets are present
-./arcuscmd.sh validate       # YAML syntax, kustomize build, kubeconform schema and monitoring config checks (same as CI; the last need Docker)
+./arcuscmd.sh validate       # YAML syntax, kustomize build, kubeconform schema, shared Secret keys and monitoring config checks (same as CI; the last need Docker)
 
 # Operations
 ./arcuscmd.sh backupconfig   # Backup local configuration (.config, secrets, overlays) to a tarball
@@ -118,16 +118,18 @@ Secrets are written to `secret/` and local overlay state to `overlays/<overlay>-
 - Loki streams carry a `level` label (`error`, `warn`, `info`, `debug`, `trace`), set by the Alloy pipeline in `config/logging/config.alloy` from the first character of each Arcus log line and from logfmt `level=` elsewhere; stack traces are joined onto the line that raised them. Query errors with `{app="x", level="error"}`, not a regex on the text. After the thread name, Arcus lines carry the place, actor and client address of the message being handled, whichever the service has in its MDC (`<place:…> <by:…> <ip:…>`), so `|= "<ip:203.0.113.7>"` finds one source's requests. The pipeline's first-line pattern matches the logback pattern in `config/extrafiles/logback.xml`; change them together. Alloy can re-send a pod's last log line when it restarts (and did every hour before v1.21.3), which Loki refuses once it is a week old, so the pipeline drops lines older than 167 hours. Alloy doesn't reload its config, so `config.alloy` goes into a generated (hash-named) ConfigMap and changing it restarts the DaemonSet.
 
 ### Secrets
-- Secrets are generated once by `configure` and stored in `secret/`. Re-running configure will not overwrite existing secrets.
-- Secrets are pushed to the cluster by `apply` (not `configure`).
+- Secrets are generated once by `configure` and stored in `secret/`. Re-running configure will not overwrite existing secrets; it asks again only for external credentials that are still empty.
+- Secrets are pushed to the cluster by `apply` (not `configure`), which builds the `shared` Secret from every file in `secret/`. A pod that requires a key the Secret lacks doesn't start (CreateContainerConfigError, FailedMount), so `configure` creates every key the manifests require: `SHARED_SECRETS_GENERATED` and `SHARED_SECRETS_EXTERNAL` in `script/config.sh`. It generates the first list and asks for the second (SmartyStreets, Mailgun, Twilio), writing an empty placeholder for each credential skipped, so `apply` starts every service and what an empty credential is for doesn't work until it is filled in. `validate` fails if a manifest requires a key of `shared` that isn't in those lists, or a listed key no manifest reads; a reference to anything else must be `optional: true`.
+- APNS's certificate (`secret/apns.pfx`) comes from Apple, not `configure`. notification-services mounts it as optional, since push is off by default (`NOTIFICATIONSERVICE_SENDER_APNS: noop`).
+- Mailgun reads `email.provider.apikey` and `email.provider.domain`. Email is off until `NOTIFICATIONSERVICE_SENDER_EMAIL` is `mailgun` in the `-local` `arcus-config-tunable.yaml` (the committed overlays set `noop`).
 - Never commit the `secret/` directory.
-- Run `./arcuscmd.sh verifyconfig` to check all required secrets are present.
+- Run `./arcuscmd.sh verifyconfig` to check the secrets. It reports a missing key as an error, and an empty placeholder or the `12345` default as a warning. The Mailgun keys are errors when empty while `NOTIFICATIONSERVICE_SENDER_EMAIL` isn't `noop`, and so is a missing `apns.pfx` while `NOTIFICATIONSERVICE_SENDER_APNS` isn't.
 
 ### Adding a new microservice
 1. Add a deployment manifest in `config/deployments/`.
 2. Add a service manifest in `config/service/` if network access is needed. Make it `ClusterIP`: Traefik and Prometheus reach the pods over the cluster network, and a NodePort would open the service on every node address, bypassing Traefik. Only hub-bridge-service, which hubs connect to directly, is a LoadBalancer.
 3. Reference both in `config/kustomization.yaml` under `resources`.
-4. Add any required config keys to `config/configmaps/arcus-config.yaml`.
+4. Add any required config keys to `config/configmaps/arcus-config.yaml`, and any key of the `shared` Secret it reads to `SHARED_SECRETS_GENERATED` (generating it in `configure`) or `SHARED_SECRETS_EXTERNAL` in `script/config.sh`; `validate` fails otherwise.
 5. Add readiness and liveness probes (TCP socket on the metrics port).
 6. Set resource requests and limits. For JVM services keep the memory limit well above `-Xmx`: the existing services run at roughly 3× their `-Xmx` in total (e.g. 128m heap, ~390Mi working set).
 7. If it calls a third-party HTTPS API, send it through the egress proxy: add the proxy properties to `JAVA_OPTS` as notification-services does, and the host to the `listed` domains in `config/extrafiles/egress-proxy.yaml`. Check that the client library honours the JVM proxy properties first: OkHttp, `HttpURLConnection` and `java.net.http` do; Apache HttpClient only when built with `useSystemProperties()` (SendGrid's and our SmartyStreets client aren't); Netty clients such as pushy (APNS) need a proxy handler in code.
@@ -194,8 +196,8 @@ Cassandra, Kafka and Zookeeper always run outside the cluster (production uses a
 
 Arcus requires accounts with:
 - **SmartyStreets** — address verification (required for account creation)
-- **Twilio** — SMS/voice notifications
-- **Sendgrid / Mailgun** — email notifications
+- **Twilio** — voice call notifications
+- **Mailgun** — email notifications (optional, disabled by default)
 - **APNS / GCM** — push notifications (optional, disabled by default)
 
 ## Backups
@@ -211,7 +213,7 @@ Cassandra is the only stateful component that needs backup. It runs outside the 
 GitHub Actions runs on push and PRs to master:
 - **shellcheck** — lints `arcuscmd.sh` and `script/*.sh` with a pinned shellcheck (0.11.0) at the default `style` severity; run `shellcheck -x arcuscmd.sh script/*.sh` locally
 - **cli** — smoke tests: `help` works without kubectl, kubectl-dependent commands fail early without it, the root guard, and unknown subcommands exit non-zero
-- **manifests** — `./arcuscmd.sh validate`: YAML syntax for `config/` and `overlays/`, `config/` kustomize build, kubeconform schemas for the Kubernetes version in `K3S_VERSION`, that every Job in `config/` is a labelled schema job and modelmanager is at the services' release, and the monitoring configs checked by their own programs in Docker (promtool, blackbox `--config.check`, `envoy --mode validate` for the egress proxy, Loki `-verify-config`, `alloy validate`, and a Grafana started against the provisioning files that must load every alert rule and the generated contact points). The overlays aren't built, since they need files `apply` generates.
+- **manifests** — `./arcuscmd.sh validate`: YAML syntax for `config/` and `overlays/`, `config/` kustomize build, kubeconform schemas for the Kubernetes version in `K3S_VERSION`, that every Job in `config/` is a labelled schema job and modelmanager is at the services' release, that every key of the `shared` Secret a manifest requires is one `configure` creates, and the monitoring configs checked by their own programs in Docker (promtool, blackbox `--config.check`, `envoy --mode validate` for the egress proxy, Loki `-verify-config`, `alloy validate`, and a Grafana started against the provisioning files that must load every alert rule and the generated contact points). The overlays aren't built, since they need files `apply` generates.
 
 ## Hardware Requirements
 

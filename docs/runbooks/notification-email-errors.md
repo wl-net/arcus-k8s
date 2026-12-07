@@ -35,16 +35,16 @@ problem still shows `code=200` here, since the proxy only sees the tunnel.
 
 ## Fix
 
-- Bad key: put the new one in `secret/` (`mailgunemail.provider.apikey` for
-  Mailgun, `email.provider.apikey` for SendGrid) and `./arcuscmd.sh apply`;
-  the secret is pushed to the cluster by apply, not by configure.
+- Bad key: put the new one in `secret/email.provider.apikey` (the sending
+  domain is `secret/email.provider.domain`), run `./arcuscmd.sh apply`, which
+  pushes the secret to the cluster (configure doesn't), then
+  `./arcuscmd.sh deploy notification-services`, since it reads them only at
+  startup.
 - Out of credit or suspended: the provider's dashboard.
 - Network: first [Service Down](service-down.md) for `egress-proxy` (neither
   replica ready means nothing gets out). The notification-services image has
   no curl, so test the path from a throwaway pod:
   `kubectl run egress-test --rm -i --restart=Never --image=curlimages/curl -- -sI -x http://egress-proxy:3128 https://api.mailgun.net`.
-  SendGrid's client ignores the proxy settings and connects directly; drop
-  the `-x` option to test that.
 - Sender domain not verified or DNS records changed: the provider's bounce
   reason says so; fix the SPF/DKIM records.
 

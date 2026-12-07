@@ -113,11 +113,6 @@ spec:
             configMapKeyRef:
               key: APNS_TOPIC
               name: arcus-config
-        - name: MAILGUNEMAIL_PROVIDER_APIKEY
-          valueFrom:
-            secretKeyRef:
-              key: mailgunemail.provider.apikey
-              name: shared
         - name: EMAIL_PROVIDER_APIKEY
           valueFrom:
             secretKeyRef:
@@ -200,9 +195,12 @@ spec:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 30
       volumes:
+      # APNS's certificate comes from Apple, not configure, and only push reads it
+      # (off by default: NOTIFICATIONSERVICE_SENDER_APNS: noop), so the pod starts without it
       - name: data-secrets
         secret:
           secretName: shared
+          optional: true
           items:
           - key: apns.pfx
             path: apns.pfx

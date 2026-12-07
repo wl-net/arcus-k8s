@@ -51,6 +51,10 @@ function validate_manifests() {
   _validate_schema_jobs || errors=$((errors + 1))
 
   echo ""
+  echo "=== Shared Secret ==="
+  _validate_shared_secret_keys || errors=$((errors + 1))
+
+  echo ""
   echo "=== Alert Rules ==="
   _validate_alert_rules || errors=$((errors + 1))
 
@@ -115,6 +119,69 @@ function _validate_schema_jobs() {
     echo "  OK:   modelmanager runs the services' release (${schema_tag})"
   fi
   return "$failed"
+}
+
+# apply builds the shared Secret from the files in secret/, and a pod that requires
+# a key the Secret lacks (a secretKeyRef or secret volume item without
+# optional: true) doesn't start. So every key a manifest requires must be one
+# configure creates and verifyconfig checks (SHARED_SECRETS_* in config.sh), and
+# every key listed there must still be read by a manifest.
+function _validate_shared_secret_keys() {
+  local rendered output
+  if ! rendered=$($KUBECTL kustomize config 2>/dev/null); then
+    echo "  SKIP: config/ does not build"
+    return 0
+  fi
+  # grafana.yaml isn't in config/kustomization.yaml: apply copies it into the overlay
+  if output=$(python3 - <(printf '%s\n' "$rendered") "$ROOT/config/stateful/grafana.yaml" \
+      "${SHARED_SECRETS_GENERATED[*]} ${SHARED_SECRETS_EXTERNAL[*]}" 2>&1 <<'PY'
+import sys, yaml
+listed = set(sys.argv[3].split())
+required, optional = {}, set()
+def walk(o, src):
+    if isinstance(o, dict):
+        ref = o.get("secretKeyRef")
+        if isinstance(ref, dict) and ref.get("name") == "shared":
+            if ref.get("optional"):
+                optional.add(ref["key"])
+            else:
+                required.setdefault(ref["key"], set()).add(src)
+        vol = o.get("secret")
+        if isinstance(vol, dict) and vol.get("secretName") == "shared":
+            for item in vol.get("items") or []:
+                if vol.get("optional"):
+                    optional.add(item["key"])
+                else:
+                    required.setdefault(item["key"], set()).add(src)
+        for v in o.values():
+            walk(v, src)
+    elif isinstance(o, list):
+        for v in o:
+            walk(v, src)
+for f in sys.argv[1:3]:
+    for doc in yaml.safe_load_all(open(f)):
+        if isinstance(doc, dict):
+            walk(doc, f"{doc.get('kind')}/{doc.get('metadata', {}).get('name')}")
+problems = []
+for key in sorted(set(required) - listed):
+    problems.append(f"{key}: required by {', '.join(sorted(required[key]))}, but configure doesn't create it; "
+                    "add it to SHARED_SECRETS_GENERATED (and generate it in configure) or SHARED_SECRETS_EXTERNAL "
+                    "in script/config.sh, or make the reference optional: true")
+for key in sorted(listed - set(required) - optional):
+    problems.append(f"{key}: listed in script/config.sh's SHARED_SECRETS_*, but no manifest in config/ reads it")
+for p in problems:
+    print(p)
+only_optional = sorted(optional - set(required))
+print(f"{len(required)} required keys" + (f"; optional: {', '.join(only_optional)}" if only_optional else ""))
+sys.exit(1 if problems else 0)
+PY
+  ); then
+    echo "  OK:   every key of Secret shared that a manifest requires is created by configure and checked by verifyconfig (${output##*$'\n'})"
+    return 0
+  fi
+  echo "  FAIL: Secret shared: the manifests and script/config.sh's SHARED_SECRETS_* do not match up"
+  sed '/^[0-9]* required keys/d; s/^/        /' <<< "$output"
+  return 1
 }
 
 # Every rule in alerting.yaml needs a runbook in docs/runbooks/<uid>.md (with the
