@@ -32,8 +32,19 @@ kubectl logs job/<name>                   # the last run
 
 - A job that fails every time: its log says why. A missing
   `nginx-production-tls` Secret (the certificate was never issued in
-  production, see `./arcuscmd.sh status`), or RBAC after an upgrade
-  (`./arcuscmd.sh apply` reapplies the role).
+  production, see `./arcuscmd.sh status`), a missing `hub-keystore` Secret
+  (the job may only update it; `./arcuscmd.sh updatehubkeystore` creates it),
+  or RBAC after an upgrade (`./arcuscmd.sh apply` reapplies the role).
+- A log line `ValidatingAdmissionPolicy 'hub-keystore-renewal-restart-only'
+  with binding 'hub-keystore-renewal-restart-only' denied request`: the job
+  tried to change hub-bridge's Deployment in more than a restart. The policy
+  keeps a Deployment the job updates as it was, apart from the
+  `kubectl.kubernetes.io/restartedAt` pod annotation `kubectl rollout restart`
+  sets, and reapplying doesn't change that. Check that the CronJob's script and
+  image match `config/cronjob/hub-keystore-renewal.yaml`
+  (`kubectl get cronjob hub-keystore-renewal -o yaml`). Don't loosen the
+  policy to let the job through: it is what stops the job's token from
+  rewriting hub-bridge.
 - Jobs failing with `DeadlineExceeded` (`kubectl describe job <name>`): the
   run hit the 10 minute limit. A pod stuck ContainerCreating or
   ImagePullBackOff (the `alpine/openssl` or `alpine/k8s` image can't be
