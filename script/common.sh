@@ -29,16 +29,18 @@ function prompt() {
 }
 
 # Like prompt, for passwords, API keys and tokens: the answer isn't echoed, so
-# on a terminal this prints the newline the typed answer would have
+# on a terminal this prints the newline the typed answer would have. Returns
+# read's status (1 at end of input) for callers that run with errexit off.
 function prompt_secret() {
   local __resultvar=$1
   echo -n "${2} "
-  local myresult=''
-  read -rs myresult
+  local myresult='' rc=0
+  read -rs myresult || rc=$?
   if [[ -t 0 ]]; then
     echo
   fi
   printf -v "$__resultvar" '%s' "$myresult"
+  return "$rc"
 }
 
 # Quotes a value for a curl config read with 'curl -K -', the way to hand curl

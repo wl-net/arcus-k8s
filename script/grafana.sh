@@ -31,8 +31,13 @@ _ensure_grafana_token() {
   echo "You will need the Grafana admin password (one-time setup)."
   echo ""
 
+  # Callers run this as '_ensure_grafana_token || return 1', which turns
+  # errexit off in here, so every step checks its own failure
   local password auth
-  prompt_secret password "Grafana admin password:"
+  if ! prompt_secret password "Grafana admin password:" || [[ -z "$password" ]]; then
+    echo "Error: no Grafana admin password entered."
+    return 1
+  fi
   auth="user = $(_curl_config_quote "admin:${password}")"
 
   # Create service account
@@ -45,23 +50,35 @@ _ensure_grafana_token() {
     return 1
   }
 
+  # From here on Grafana has the service account, and creating it again fails
+  local orphaned="Grafana now has an 'arcuscmd' service account, which stops this creating another: delete it under Administration > Users and access > Service accounts, then run this again."
+
   local sa_id
   sa_id=$(echo "$sa_response" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
 
-  # Create token for the service account
+  # Create token for the service account (an empty sa_id fails here too)
   local token_response
   token_response=$(kubectl exec -i statefulset/grafana -- curl -sf -K - -X POST \
     -H "Content-Type: application/json" \
     "${GRAFANA_URL}/api/serviceaccounts/${sa_id}/tokens" \
     -d '{"name":"arcuscmd-token"}' <<< "$auth") || {
     echo "Error: failed to create API token."
+    echo "$orphaned"
     return 1
   }
 
   local token
-  token=$(echo "$token_response" | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
+  token=$(echo "$token_response" | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])") && [[ -n "$token" ]] || {
+    echo "Error: Grafana's reply to the token request had no token."
+    echo "$orphaned"
+    return 1
+  }
 
-  printf '%s' "$token" | kubectl create secret generic "$GRAFANA_SECRET_NAME" --from-file=token=/dev/stdin
+  if ! printf '%s' "$token" | kubectl create secret generic "$GRAFANA_SECRET_NAME" --from-file=token=/dev/stdin; then
+    echo "Error: failed to save the API token to secret/${GRAFANA_SECRET_NAME}."
+    echo "$orphaned"
+    return 1
+  fi
   echo "Grafana API token saved to secret/${GRAFANA_SECRET_NAME}"
 }
 
