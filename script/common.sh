@@ -28,6 +28,30 @@ function prompt() {
   printf -v "$__resultvar" '%s' "$myresult"
 }
 
+# Like prompt, for passwords, API keys and tokens: the answer isn't echoed, so
+# on a terminal this prints the newline the typed answer would have
+function prompt_secret() {
+  local __resultvar=$1
+  echo -n "${2} "
+  local myresult=''
+  read -rs myresult
+  if [[ -t 0 ]]; then
+    echo
+  fi
+  printf -v "$__resultvar" '%s' "$myresult"
+}
+
+# Quotes a value for a curl config read with 'curl -K -', the way to hand curl
+# a secret on stdin instead of in its arguments, where ps shows them
+function _curl_config_quote() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  printf '"%s"' "$s"
+}
+
 # shellcheck disable=SC2034 # used in deploy.sh, status.sh
 APPS='api-bridge client-bridge driver-services subsystem-service history-service hub-bridge ivr-callback-server notification-services platform-services rule-service scheduler-service ui-server static-server'
 

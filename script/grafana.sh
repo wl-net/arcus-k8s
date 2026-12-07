@@ -8,15 +8,18 @@ _grafana_get_token() {
   kubectl get secret "$GRAFANA_SECRET_NAME" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d
 }
 
+# The token and the admin password reach curl in a config on stdin (-K -), never
+# in an argument, where ps on the host or in the pod would show them. Callers'
+# extra arguments (a JSON body) hold no secrets.
 _grafana_api() {
   local token
   token=$(_grafana_get_token)
   local method=$1 path=$2
   shift 2
-  kubectl exec statefulset/grafana -- curl -sf -X "$method" \
-    -H "Authorization: Bearer ${token}" \
+  kubectl exec -i statefulset/grafana -- curl -sf -K - -X "$method" \
     -H "Content-Type: application/json" \
-    "${GRAFANA_URL}${path}" "$@"
+    "${GRAFANA_URL}${path}" "$@" \
+    <<< "header = $(_curl_config_quote "Authorization: Bearer ${token}")"
 }
 
 _ensure_grafana_token() {
@@ -28,16 +31,16 @@ _ensure_grafana_token() {
   echo "You will need the Grafana admin password (one-time setup)."
   echo ""
 
-  local password
-  prompt password "Grafana admin password:"
+  local password auth
+  prompt_secret password "Grafana admin password:"
+  auth="user = $(_curl_config_quote "admin:${password}")"
 
   # Create service account
   local sa_response
-  sa_response=$(kubectl exec statefulset/grafana -- curl -sf -X POST \
-    -u "admin:${password}" \
+  sa_response=$(kubectl exec -i statefulset/grafana -- curl -sf -K - -X POST \
     -H "Content-Type: application/json" \
     "${GRAFANA_URL}/api/serviceaccounts" \
-    -d '{"name":"arcuscmd","role":"Editor"}') || {
+    -d '{"name":"arcuscmd","role":"Editor"}' <<< "$auth") || {
     echo "Error: failed to create service account. Check the admin password."
     return 1
   }
@@ -47,11 +50,10 @@ _ensure_grafana_token() {
 
   # Create token for the service account
   local token_response
-  token_response=$(kubectl exec statefulset/grafana -- curl -sf -X POST \
-    -u "admin:${password}" \
+  token_response=$(kubectl exec -i statefulset/grafana -- curl -sf -K - -X POST \
     -H "Content-Type: application/json" \
     "${GRAFANA_URL}/api/serviceaccounts/${sa_id}/tokens" \
-    -d '{"name":"arcuscmd-token"}') || {
+    -d '{"name":"arcuscmd-token"}' <<< "$auth") || {
     echo "Error: failed to create API token."
     return 1
   }
@@ -59,7 +61,7 @@ _ensure_grafana_token() {
   local token
   token=$(echo "$token_response" | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
 
-  kubectl create secret generic "$GRAFANA_SECRET_NAME" --from-literal="token=${token}"
+  printf '%s' "$token" | kubectl create secret generic "$GRAFANA_SECRET_NAME" --from-file=token=/dev/stdin
   echo "Grafana API token saved to secret/${GRAFANA_SECRET_NAME}"
 }
 

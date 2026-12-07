@@ -52,7 +52,10 @@ _notify_discord() {
     payload=$(printf '{"embeds":[{"title":"%s","description":"%s","color":%s,"footer":{"text":"%s"}}]}' \
       "$title" "$message" "$color" "$footer")
   fi
-  curl -sf -X POST -H "Content-Type: application/json" -d "$payload" "$ARCUS_DISCORD_WEBHOOK" &>/dev/null &
+  # The webhook URL is a credential, so it reaches curl on stdin (-K -) rather
+  # than in its arguments, where ps would show it
+  curl -sf -K - -X POST -H "Content-Type: application/json" -d "$payload" \
+    <<< "url = $(_curl_config_quote "$ARCUS_DISCORD_WEBHOOK")" &>/dev/null &
 }
 
 _notify_start() {

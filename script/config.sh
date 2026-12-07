@@ -108,7 +108,7 @@ function configure() {
 
   if [[ -z "${ARCUS_DISCORD_WEBHOOK:-}" ]]; then
     local discord_url
-    prompt discord_url "Discord webhook URL for notifications (leave empty to skip):"
+    prompt_secret discord_url "Discord webhook URL for notifications (leave empty to skip):"
     if [[ -n "$discord_url" ]]; then
       echo "$discord_url" > "$ARCUS_CONFIGDIR/discord-webhook"
     fi
@@ -120,13 +120,13 @@ function configure() {
     echo "Grafana's contact points and notification policy (critical alerts also go to Pushover)."
     echo "Leave both empty to keep setting them up in Grafana by hand."
     local alert_discord pushover_user pushover_token
-    prompt alert_discord "Discord webhook URL for Grafana alerts (leave empty to skip):"
+    prompt_secret alert_discord "Discord webhook URL for Grafana alerts (leave empty to skip):"
     if [[ -n "$alert_discord" ]]; then
       echo "$alert_discord" > "$ARCUS_CONFIGDIR/alert-discord-webhook"
     fi
-    prompt pushover_user "Pushover user key for critical alerts (leave empty to skip):"
+    prompt_secret pushover_user "Pushover user key for critical alerts (leave empty to skip):"
     if [[ -n "$pushover_user" ]]; then
-      prompt pushover_token "Pushover application API token:"
+      prompt_secret pushover_token "Pushover application API token:"
       echo "$pushover_user" > "$ARCUS_CONFIGDIR/alert-pushover-user-key"
       echo "$pushover_token" > "$ARCUS_CONFIGDIR/alert-pushover-api-token"
     fi
@@ -173,7 +173,7 @@ function configure() {
     fi
     if [[ ! -e secret/route53-secret-access-key ]]; then
       local r53_secret_key
-      prompt r53_secret_key "Enter AWS secret access key for Route 53: "
+      prompt_secret r53_secret_key "Enter AWS secret access key for Route 53: "
       echo -n "$r53_secret_key" > secret/route53-secret-access-key
     fi
   fi
@@ -251,12 +251,12 @@ function configure() {
       echo "Create secret keys — these are only used on the server, never exposed to users."
 
       if [[ ! -e secret/smartystreets.authid ]]; then
-        prompt authid "Please enter your smartystreets authid:"
+        prompt_secret authid "Please enter your smartystreets authid:"
         echo -n "$authid" > secret/smartystreets.authid
       fi
 
       if [[ ! -e secret/smartystreets.authtoken ]]; then
-        prompt authtoken "Please enter your smartystreets authtoken:"
+        prompt_secret authtoken "Please enter your smartystreets authtoken:"
         echo -n "$authtoken" > secret/smartystreets.authtoken
       fi
     fi
@@ -266,7 +266,7 @@ function configure() {
       echo "Sendgrid is required for email notifications."
 
       if [[ ! -e secret/email.provider.apikey ]]; then
-        prompt apikey "Please enter your sendgrid API key:"
+        prompt_secret apikey "Please enter your sendgrid API key:"
         echo -n "$apikey" > secret/email.provider.apikey
       fi
     fi
@@ -276,7 +276,7 @@ function configure() {
       echo "Twilio is required for SMS/voice notifications."
 
       if [[ ! -e secret/twilio.account.auth ]]; then
-        prompt twilio_auth "Please enter your twilio auth:"
+        prompt_secret twilio_auth "Please enter your twilio auth:"
         echo -n "$twilio_auth" > secret/twilio.account.auth
       fi
 
