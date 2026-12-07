@@ -122,10 +122,11 @@ function _validate_schema_jobs() {
 }
 
 # apply builds the shared Secret from the files in secret/, and a pod that requires
-# a key the Secret lacks (a secretKeyRef or secret volume item without
-# optional: true) doesn't start. So every key a manifest requires must be one
-# configure creates and verifyconfig checks (SHARED_SECRETS_* in config.sh), and
-# every key listed there must still be read by a manifest.
+# a key the Secret lacks (a secretKeyRef, or an item of a secret volume or a
+# projected volume's secret source, without optional: true) doesn't start. So
+# every key a manifest requires must be one configure creates and verifyconfig
+# checks (SHARED_SECRETS_* in config.sh), and every key listed there must still
+# be read by a manifest.
 function _validate_shared_secret_keys() {
   local rendered output
   if ! rendered=$($KUBECTL kustomize config 2>/dev/null); then
@@ -146,8 +147,9 @@ def walk(o, src):
                 optional.add(ref["key"])
             else:
                 required.setdefault(ref["key"], set()).add(src)
+        # a secret volume names it secretName, a projected volume's source name
         vol = o.get("secret")
-        if isinstance(vol, dict) and vol.get("secretName") == "shared":
+        if isinstance(vol, dict) and vol.get("secretName", vol.get("name")) == "shared":
             for item in vol.get("items") or []:
                 if vol.get("optional"):
                     optional.add(item["key"])

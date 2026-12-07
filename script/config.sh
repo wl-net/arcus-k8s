@@ -196,6 +196,14 @@ function configure() {
 
   mkdir -p secret
 
+  # The manifests require every one of these keys, so an empty file stands in for
+  # each credential not given yet. Written before any question below, so a run
+  # that ends early (end of input stops the script) still leaves them.
+  local key
+  for key in "${SHARED_SECRETS_EXTERNAL[@]}"; do
+    [[ -e "secret/$key" ]] || : > "secret/$key"
+  done
+
   if [[ "${ARCUS_CERT_SOLVER:-}" == "dns" ]]; then
     if [[ ! -e secret/route53-access-key-id ]]; then
       local r53_key_id
@@ -272,7 +280,8 @@ function configure() {
     echo "Arcus uses external services for address verification, email, and phone calls."
     echo "You can configure these now, or skip and come back later with './arcuscmd.sh configure'."
     echo "Anything skipped is left as an empty placeholder, so apply still starts every service."
-    prompt skip_creds "Configure external service credentials now? [yes/no]:"
+    # End of input (a non-interactive run) answers no rather than stopping configure
+    prompt skip_creds "Configure external service credentials now? [yes/no]:" || skip_creds=""
   else
     skip_creds="done"
   fi
@@ -280,7 +289,7 @@ function configure() {
   if [[ "$skip_creds" == "yes" ]]; then
     if [[ $needs_smarty -eq 1 ]]; then
       echo ""
-      echo "SmartyStreets is required for address verification (https://smartystreets.com/)."
+      echo "SmartyStreets credentials, for address verification (https://smartystreets.com/)."
       echo "Create secret keys — these are only used on the server, never exposed to users."
 
       if [[ ! -s secret/smartystreets.authid ]]; then
@@ -332,26 +341,27 @@ function configure() {
   elif [[ "$skip_creds" != "done" ]]; then
     echo "Skipping external service credentials. Run './arcuscmd.sh configure' when you're ready to set them up."
   fi
-
-  # The manifests require every one of these keys, so an empty file stands in for
-  # each credential not given yet
-  local key
-  for key in "${SHARED_SECRETS_EXTERNAL[@]}"; do
-    [[ -e "secret/$key" ]] || : > "secret/$key"
-  done
 }
 
 # The value of arcus-config key $1 as apply deploys it: from the -local overlay's
-# arcus-config-tunable.yaml, which apply keeps (before the first apply, from the
-# committed overlay's, which apply copies there), else from
-# config/configmaps/arcus-config.yaml. Empty when neither sets it.
+# arcus-config-tunable.yaml, which apply keeps (or the legacy .yml it migrates;
+# before the first apply, the committed overlay's, which apply copies there), else
+# from config/configmaps/arcus-config.yaml. Empty when neither sets it. A CR, a
+# trailing comment and quotes are dropped.
 function _arcus_config_value() {
   local key=$1 file value
   local tunable="overlays/${ARCUS_OVERLAY_NAME}-local/arcus-config-tunable.yaml"
+  [[ -f "$tunable" ]] || tunable="${tunable%.yaml}.yml"
   [[ -f "$tunable" ]] || tunable="overlays/${ARCUS_OVERLAY_NAME}/arcus-config-tunable.yaml"
   for file in "$tunable" config/configmaps/arcus-config.yaml; do
     [[ -f "$file" ]] || continue
-    value=$(awk -v key="$key:" '$1 == key { $1 = ""; sub(/^ +/, ""); gsub(/["\047]/, ""); print; exit }' "$file")
+    value=$(awk -v key="$key:" '
+      { sub(/\r$/, "") }
+      $1 == key {
+        sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]+#.*$/, ""); gsub(/["\047]/, ""); sub(/[ \t]+$/, "")
+        print
+        exit
+      }' "$file")
     if [[ -n "$value" ]]; then
       echo "$value"
       return
@@ -496,18 +506,28 @@ function verify_config() {
     echo "  OK:      overlay directory overlays/${ARCUS_OVERLAY_NAME} exists"
   fi
 
+  # notification-services' Deployment requires NOTIFICATIONSERVICE_SENDER_EMAIL from
+  # arcus-config, and it starts only with mailgun or noop. Push is on unless its
+  # sender is noop.
+  local email_sender apns_sender
+  email_sender=$(_arcus_config_value NOTIFICATIONSERVICE_SENDER_EMAIL)
+  case "$email_sender" in
+    mailgun|noop)
+      echo "  OK:      NOTIFICATIONSERVICE_SENDER_EMAIL = $email_sender" ;;
+    "")
+      echo "  ERROR:   NOTIFICATIONSERVICE_SENDER_EMAIL is not set; notification-services needs mailgun or noop (overlays/${ARCUS_OVERLAY_NAME}-local/arcus-config-tunable.yaml)"
+      errors=$((errors + 1)) ;;
+    *)
+      echo "  ERROR:   NOTIFICATIONSERVICE_SENDER_EMAIL is '$email_sender'; notification-services starts only with mailgun or noop (overlays/${ARCUS_OVERLAY_NAME}-local/arcus-config-tunable.yaml)"
+      errors=$((errors + 1)) ;;
+  esac
+  apns_sender=$(_arcus_config_value NOTIFICATIONSERVICE_SENDER_APNS)
+  apns_sender=${apns_sender:-default}
+
   echo
 
   # --- Secrets ---
   echo "=== Secrets (secret/) ==="
-
-  # Email and push are on unless their sender is noop, and then the keys they read
-  # can't be empty. Unset, notification-services sends email through Mailgun.
-  local email_sender apns_sender
-  email_sender=$(_arcus_config_value NOTIFICATIONSERVICE_SENDER_EMAIL)
-  email_sender=${email_sender:-mailgun}
-  apns_sender=$(_arcus_config_value NOTIFICATIONSERVICE_SENDER_APNS)
-  apns_sender=${apns_sender:-default}
 
   if [[ ! -d secret ]]; then
     echo "  MISSING: secret/ directory does not exist"
@@ -532,13 +552,18 @@ function verify_config() {
         errors=$((errors + 1))
       elif [[ -s "secret/$s" ]]; then
         echo "  OK:      secret/$s"
-      elif [[ "$s" == email.provider.* && "$email_sender" != noop ]]; then
-        echo "  EMPTY:   secret/$s (NOTIFICATIONSERVICE_SENDER_EMAIL is $email_sender, so no email can be sent)"
+      elif [[ "$s" == email.provider.* && "$email_sender" == mailgun ]]; then
+        echo "  EMPTY:   secret/$s (NOTIFICATIONSERVICE_SENDER_EMAIL is mailgun, so no email can be sent)"
         errors=$((errors + 1))
       else
         case "$s" in
-          smartystreets.*) echo "  WARNING: secret/$s is an empty placeholder (address verification through SmartyStreets doesn't work until it is set)" ;;
-          email.provider.*) echo "  WARNING: secret/$s is an empty placeholder (email is off: NOTIFICATIONSERVICE_SENDER_EMAIL is noop)" ;;
+          smartystreets.*) echo "  WARNING: secret/$s is an empty placeholder (no SmartyStreets credentials given)" ;;
+          email.provider.*)
+            if [[ "$email_sender" == noop ]]; then
+              echo "  WARNING: secret/$s is an empty placeholder (email is off: NOTIFICATIONSERVICE_SENDER_EMAIL is noop)"
+            else
+              echo "  WARNING: secret/$s is an empty placeholder (Mailgun needs it once NOTIFICATIONSERVICE_SENDER_EMAIL is mailgun)"
+            fi ;;
           twilio.*) echo "  WARNING: secret/$s is an empty placeholder (Twilio voice calls fail until it is set)" ;;
           *) echo "  WARNING: secret/$s is an empty placeholder" ;;
         esac
