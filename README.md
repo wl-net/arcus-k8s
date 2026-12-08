@@ -49,7 +49,7 @@ It is recommended to do this at least weekly. Running `install` and `apply` toge
 
 # Run locally (k3s) - Recommended
 
-[k3s by rancher](https://k3s.io/) is the recommended means of installing Kubernetes, as it's lightweight and bundles Traefik + MetalLB-friendly defaults out of the box.
+[k3s by rancher](https://k3s.io/) is the recommended means of installing Kubernetes, as it's lightweight and bundles Traefik, which serves Arcus' web traffic.
 
 Simply execute:
 
@@ -59,7 +59,7 @@ and choose "local". It asks its questions first, then installs k3s, MetalLB, Tra
 
 ## Configuring networking
 
-In order to access the Arcus UI and connect a hub, you will need to configure your network. You have some options when it comes to this. If you are operating in a home environment (e.g. you have NAT and you're behind a gateway), then you have Arcus run a "LoadBalancer" on your local network. For this configuration, you will need to exclude a region of your network from DHCP. For example, if you are using the 192.168.1.1/24 subnet, then you should configure DHCP to assign addresses between 192.168.1.2-192.168.1.150, and use 192.168.151-192.168.155 for Arcus.
+In order to access the Arcus UI and connect a hub, you will need to configure your network. You have some options when it comes to this. If you are operating in a home environment (e.g. you have NAT and you're behind a gateway), then you have Arcus run a "LoadBalancer" on your local network. For this configuration, you will need to exclude a region of your network from DHCP. For example, if you are using the 192.168.1.1/24 subnet, then you should configure DHCP to assign addresses between 192.168.1.2-192.168.1.150, and use 192.168.1.151-192.168.1.155 for Arcus.
 
 The k3s that `./arcuscmd.sh k3s` installs has no load balancer of its own: its servicelb is disabled, since it would hide every client's address from Traefik. On k3s, Arcus therefore needs MetalLB, and `setup` turns it on. Answer no to MetalLB in `./arcuscmd.sh configure` only on a cluster whose provider gives LoadBalancer Services their addresses.
 
@@ -97,30 +97,33 @@ traefik   LoadBalancer   10.43.54.181    172.16.6.4    80:30359/TCP,443:31988/TC
 
 This shows that 172.16.6.4 is the shared IP for the Arcus web ingress (ui-server, client-bridge, static, etc.) via Traefik. 
 
-It's beyond the scope of this document to describe how to configure your network, but at a high level you will need to forward traffic to these ports (e.g. port forwarding).
+It's beyond the scope of this document to describe how to configure your network, but at a high level you will need to forward ports 80 and 443 to Traefik's address and 8082 to hub-bridge's (port forwarding). Forward them without rewriting the source address (no masquerading or source NAT): Traefik passes each client's address on to the services, which log it, and a router that rewrites it makes every client look like the router. Replies have to go back through the same router, so it should be the Arcus node's default gateway.
 
-Example (note, you must replace GATEWAY_IP accordingly):
+Example for a Linux router, with GATEWAY_IP replaced by its public address. It lets through only these connections and their replies, and leaves everything else to the FORWARD chain's policy, which should be DROP:
 
 ```
+sysctl -w net.ipv4.ip_forward=1
 iptables -t nat -A PREROUTING -p tcp -d GATEWAY_IP --dport 8082 -j DNAT --to-destination 172.16.6.2:8082
 iptables -t nat -A PREROUTING -p tcp -d GATEWAY_IP --dport 443 -j DNAT --to-destination 172.16.6.4:443
 iptables -t nat -A PREROUTING -p tcp -d GATEWAY_IP --dport 80 -j DNAT --to-destination 172.16.6.4:80
-iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE # replace with whatever has the 172.16.6.0/24 subnet
-iptables -P FORWARD ACCEPT
-sysctl -w net.ipv4.ip_forward=1
+iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A FORWARD -p tcp -d 172.16.6.2 --dport 8082 -m conntrack --ctstate NEW -j ACCEPT
+iptables -A FORWARD -p tcp -d 172.16.6.4 -m multiport --dports 80,443 -m conntrack --ctstate NEW -j ACCEPT
 ```
 
-Or configure something similar in your router.
+Or set up the same port forwards in your router.
 
-For cloud hosting, this is very similar, but you can use the 172.0.0.1/24 subnet instead, e.g. 172.0.0.5-172.0.0.10
+If a proxy in front of Arcus terminates the connections instead of forwarding them (HAProxy, for example), have it send PROXY protocol to Traefik, write its address to `.config/proxy-real-ip` (e.g. `192.168.1.1/32`) and run `./arcuscmd.sh install traefik`. Traefik then takes the client's address from the PROXY header on connections from that address; without it, every request seems to come from the proxy.
+
+For cloud hosting, answer no to MetalLB in `./arcuscmd.sh configure` (see above). The provider gives the two LoadBalancer Services their addresses, which `info` and the kubectl commands above show; open ports 80, 443 and 8082 to them in the provider's firewall.
 
 ## Using a production certificate
 
-Once your network is setup, and you are able to access Arcus (and get a certificate warning from the untrusted LetsEncrypt Staging CA), then it's time to setup a production certificate. Currently, this is done by making changes to config/service/ui-service-ingress.yaml, although you shouldn't edit this file directly:
+Once your network is setup, and you are able to access Arcus (and get a certificate warning from the untrusted LetsEncrypt Staging CA), then it's time to setup a production certificate:
 
 Run `./arcuscmd.sh useprodcert`
 
-This will apply the configuration - wait a few minutes. You should no longer see a certificate warning when navigating to the site.
+It writes `production` to `.config/cert-issuer`, which later `apply` runs follow, and switches the `-local` overlay's copy of `ui-service-ingress.yaml` to the production issuer and applies it; `config/service/ui-service-ingress.yaml` stays as it is. Wait a few minutes: you should no longer see a certificate warning when navigating to the site.
 
 You can view cert-manager logs if you don't get a certificate:
 
@@ -237,22 +240,30 @@ You can also write the files directly:
 | `admin.email` | Yes | Let's Encrypt admin email |
 | `cert-issuer` | Yes | `staging` or `production` |
 | `overlay-name` | Yes | Kustomize overlay to use (e.g. `local-production-cluster`) |
-| `subnet` | MetalLB only | MetalLB IP range (e.g. `192.168.1.200-192.168.1.207`) |
 | `metallb` | On k3s | `yes` or `no` — MetalLB gives Traefik and hub-bridge their addresses; required on k3s (`setup` writes `yes`), `no` only where the cluster's provider does that. Without the file, a set `subnet` counts as `yes` |
+| `subnet` | If MetalLB | MetalLB IP range (e.g. `192.168.1.200-192.168.1.207`) |
 | `proxy-real-ip` | Optional | Upstream proxy IP/subnet for PROXY protocol (e.g. `192.168.1.1/32`) |
 | `cassandra-host` | Yes | Cassandra contact points, comma-separated (e.g. `10.0.0.10,10.0.0.11`) |
 | `zookeeper-host` | Yes | ZooKeeper connect string, every ensemble member comma-separated (e.g. `10.0.0.30:2181,10.0.0.31:2181,10.0.0.32:2181`); with one member listed, the services lose their sessions whenever it is away |
 | `kafka-host` | Yes | Kafka bootstrap server `host:port` (e.g. `10.0.0.20:9092`) |
+| `cassandra-dc` | Optional | Local datacenter of a multi-datacenter Cassandra cluster (e.g. `DC1`); `apply` then sets `CASSANDRA_LOADBALANCINGPOLICY` to `roundrobindc` and `CASSANDRA_LOCAL_DATACENTER` in the `-local` `cluster-config-tunable.yaml` |
+| `cassandra-history-dc` | With `cassandra-dc` | Datacenter for the history keyspace, `CASSANDRA_HISTORY_LOCAL_DATACENTER` (default: `cassandra-dc`) |
+| `kafka-client-rack` | Optional | Kafka client rack (e.g. `dc1`), which `apply` writes to `KAFKA_CLIENT_RACK` in the `-local` `cluster-config-tunable.yaml` |
 | `admin-domain` | Optional | Grafana admin domain (e.g. `admin.arcus-dc1.example.com`) |
 | `peer-admin-domains` | Optional | Admin domains of the other datacenters, comma-separated (e.g. `admin.arcus-dc2.example.com`); this node alerts when their Grafana or public services stop answering |
 | `cert-solver` | Optional | `http` (default) or `dns` — use DNS-01 challenges via Route 53 |
 | `route53-hosted-zone-id` | If DNS solver | Route 53 hosted zone ID |
 | `route53-region` | If DNS solver | AWS region for Route 53 (e.g. `us-east-1`) |
 | `route53-set-identifier` | Optional | Route 53 set identifier for weighted record (used by `drain`/`resume`) |
-| `alert-discord-webhook` | Optional | Discord webhook Grafana sends every alert to; with this or the Pushover keys set, `apply` provisions Grafana's contact points and notification policy |
-| `alert-pushover-user-key` | Optional | Pushover user key Grafana sends critical alerts to (quiet delivery of the rest when no Discord webhook is set) |
+| `discord-webhook` | Optional | Discord webhook URL for notifications on state-changing commands |
+| `discord-silent` | Optional | If present, suppresses Discord notifications (`notify-off`/`notify-on`) |
+| `alert-discord-webhook` | Optional | Discord webhook Grafana sends every alert to; with this or the Pushover keys, `apply` provisions the contact points and notification policy |
+| `alert-pushover-user-key` | Optional | Pushover user key Grafana sends critical alerts to (and the rest quietly when there is no Discord webhook) |
 | `alert-pushover-api-token` | With the user key | Pushover application API token |
-| `expected-hubs` | Optional | Most hubs that may be connected before the Unexpected Hub Connections alert fires (default `4`) |
+| `expected-hubs` | Optional | Most hubs that may be connected before Unexpected Hub Connections fires (default `4`) |
+| `loki-retention-days` | Optional | Days Loki keeps logs (default `7`); alert state history keeps 30 regardless |
+| `lockdown` | Written by `security lockdown` | `yes` while this datacenter refuses risky client operations; removed by `security unlock` |
+| `image-version/<service>` | Written by `deploy --version` | Image tag a service was moved to ahead of `config/kustomization.yaml`; removed by `apply` once the configured tag catches up |
 
 You can also adjust the configuration in overlays/local-production-local/, however your changes will be lost if you run `./arcuscmd.sh apply`.
 
