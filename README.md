@@ -32,6 +32,8 @@ You either need access to a Kubernetes environment, or suitable bare metal to ru
 
 Arcus needs a Cassandra cluster, Kafka and ZooKeeper running outside Kubernetes. `./arcuscmd.sh configure` asks for their addresses.
 
+The host that runs `arcuscmd.sh` needs `curl`, `git`, `openssl`, `sudo`, `flock` (util-linux) and `python3` with PyYAML (`python3-yaml` on Debian and Ubuntu); `setup` checks for them. `apply` uses PyYAML to find the generated ConfigMaps and Secrets it may delete, and `validate` to check the manifests.
+
 In order to create an account, you will need to have a SmartyStreets account (for address verification).
 
 Notifications use Twilio for voice calls and Mailgun for email. `./arcuscmd.sh configure` asks for the Twilio, Mailgun and SmartyStreets credentials and leaves an empty placeholder in `secret/` for any you skip, so `apply` still starts every service; run `configure` again later to fill them in. Email is disabled until `NOTIFICATIONSERVICE_SENDER_EMAIL` is `mailgun` in `overlays/<overlay>-local/arcus-config-tunable.yaml`. APNS and GCM support is disabled by default and must be configured if desired; APNS also needs its certificate in `secret/apns.pfx`. Typically this also requires that you distribute and side-load the app onto your device.

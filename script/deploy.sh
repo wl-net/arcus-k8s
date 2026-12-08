@@ -750,15 +750,15 @@ function _require_installed() {
 
 # Kustomize's generators name what they make <generator>-<hash of its content>,
 # so every apply that changes a generated ConfigMap or Secret creates a new one and
-# leaves the last behind. config/kustomization.yaml and the overlays give what
-# their generators make this label, which is how prune_generated tells which names
-# in the build are generators. Labels aren't part of the hash, so it renamed
-# nothing and restarted nothing.
+# leaves the last behind. generatorOptions in config/kustomization.yaml and the
+# overlays give what their generators make this label: in the build it tells which
+# names are generators, and on an object in the cluster that apply made it. Labels
+# aren't part of the hash, so it renamed nothing and restarted nothing.
 GENERATED_LABEL='arcus.io/generated-by'
 
 # Delete the ConfigMaps and Secrets that earlier builds of the kustomization in
-# directory $1 generated and nothing uses any more, printing each one. With
-# --dry-run first, print what it would delete and why it keeps the rest instead.
+# directory $1 generated and nothing uses any more, printing each one and a count.
+# With --dry-run, print what it would delete and why it keeps the rest instead.
 # One is deleted when all of these hold:
 #   - its name is <generator>-<hash>, where <generator> is the name of a labelled
 #     ConfigMap or Secret (of the same kind) in the build without its -<hash>, and
@@ -771,111 +771,91 @@ GENERATED_LABEL='arcus.io/generated-by'
 #     history), ReplicationController, Deployment, StatefulSet, DaemonSet,
 #     ControllerRevision (StatefulSet and DaemonSet history), Job or CronJob in
 #     its namespace mentions its name anywhere, which covers volumes, projected
-#     sources, envFrom, env valueFrom and imagePullSecrets
-# If the build, or anything it lists, fails, it deletes nothing and says so. It
-# always returns 0. Secrets are listed by metadata only.
+#     sources, envFrom, env valueFrom and imagePullSecrets. A new kind of
+#     consumer has to be added to that list (and to CLAUDE.md's).
+#   - it carries the label as well; with --include-unlabelled, having no
+#     arcus.io/generated-by label at all will do (copies from before the label)
+# The selection is in prune_generated.py. If the build, or anything it lists,
+# fails, it deletes nothing, says so and returns 1; a delete that fails also
+# returns 1. kubectl fetches whole Secrets, but the template passes on only their
+# metadata, and only whether the last-applied annotation, which holds a Secret's
+# data, is there. Every kubectl call uses the context current when it starts.
 function prune_generated() {
-  local dry_run=""
-  if [[ "${1:-}" == "--dry-run" ]]; then
-    dry_run=yes
+  local dry_run="" include_unlabelled=no
+  while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+      --dry-run) dry_run=yes ;;
+      --include-unlabelled) include_unlabelled=yes ;;
+      *) echo "Usage: prune_generated [--dry-run] [--include-unlabelled] <kustomization directory>"; return 1 ;;
+    esac
     shift
-  fi
-  local dir=${1:-} build namespace objects workloads selection
+  done
+  local dir=${1:-} build context namespace plan ns out objects="" workloads="" selection
   local nothing="Not deleting unused generated ConfigMaps and Secrets:"
   if [[ -z "$dir" ]]; then
-    echo "Usage: prune_generated [--dry-run] <kustomization directory>"
-    return 0
+    echo "Usage: prune_generated [--dry-run] [--include-unlabelled] <kustomization directory>"
+    return 1
   fi
   if ! build=$($KUBECTL kustomize "$dir"); then
     echo "$nothing ${dir} doesn't build."
-    return 0
+    return 1
+  fi
+  if ! context=$($KUBECTL config current-context); then
+    echo "$nothing couldn't read kubectl's current context."
+    return 1
   fi
   # Where kubectl apply put the objects that don't name a namespace
-  if ! namespace=$($KUBECTL config view --minify -o jsonpath='{..namespace}'); then
-    echo "$nothing couldn't read kubectl's namespace."
+  if ! namespace=$($KUBECTL --context "$context" config view --minify -o jsonpath='{.contexts[0].context.namespace}'); then
+    echo "$nothing couldn't read the namespace of kubectl's context ${context}."
+    return 1
+  fi
+  if ! plan=$(python3 "$ROOT/script/prune_generated.py" plan <(printf '%s\n' "$build") \
+      "${namespace:-default}" "$GENERATED_LABEL" 2>&1); then
+    echo "$nothing couldn't read the build of ${dir} (${plan##*$'\n'})."
+    return 1
+  fi
+  local tag text
+  while IFS=$'\t' read -r tag text; do
+    if [[ "$tag" == note ]]; then
+      echo "$text"
+    fi
+  done <<< "$plan"
+  local -a namespaces
+  mapfile -t namespaces < <(awk -F'\t' '$1 == "generator" { print $3 }' <<< "$plan" | sort -u)
+  if [[ ${#namespaces[@]} -eq 0 ]]; then
+    if [[ -n "$dry_run" ]] && ! grep -q '^note' <<< "$plan"; then
+      echo "The build of ${dir} has no generated ConfigMaps or Secrets."
+    fi
     return 0
   fi
-  # Metadata only: a Secret's last-applied-configuration annotation holds its data,
-  # so the template asks whether it is there and never prints it
-  if ! objects=$($KUBECTL get configmaps,secrets --all-namespaces -o go-template='{{range .items}}
+
+  for ns in "${namespaces[@]}"; do
+    if ! out=$($KUBECTL --context "$context" get configmaps,secrets -n "$ns" -o go-template='{{range .items}}
 {{- .kind}}{{"\t"}}{{.metadata.namespace}}{{"\t"}}{{.metadata.name}}{{"\t"}}{{with .type}}{{.}}{{end}}{{"\t"}}
 {{- with .metadata.ownerReferences}}owned{{end}}{{"\t"}}
 {{- with .metadata.annotations}}{{with index . "kubectl.kubernetes.io/last-applied-configuration"}}applied{{end}}{{end}}{{"\t"}}
 {{- with .metadata.labels}}{{with index . "app.kubernetes.io/managed-by"}}{{.}}{{end}}{{end}}{{"\t"}}
-{{- with .metadata.annotations}}{{with index . "meta.helm.sh/release-name"}}Helm{{end}}{{end}}{{"\n"}}
+{{- with .metadata.annotations}}{{with index . "meta.helm.sh/release-name"}}Helm{{end}}{{end}}{{"\t"}}
+{{- with .metadata.labels}}{{with index . "arcus.io/generated-by"}}{{.}}{{end}}{{end}}{{"\n"}}
 {{- end}}'); then
-    echo "$nothing couldn't list ConfigMaps and Secrets."
-    return 0
-  fi
-  if ! workloads=$($KUBECTL get pods,replicasets,replicationcontrollers,deployments,statefulsets,daemonsets,controllerrevisions,jobs,cronjobs \
-      --all-namespaces -o json); then
-    echo "$nothing couldn't list what might use them."
-    return 0
-  fi
-  if ! selection=$(python3 - <(printf '%s\n' "$build") <(printf '%s\n' "$objects") <(printf '%s\n' "$workloads") \
-      "${namespace:-default}" "$GENERATED_LABEL" 2>&1 <<'PY'
-import json, re, sys
-from collections import defaultdict
-import yaml
-build_file, objects_file, workloads_file, default_ns, label = sys.argv[1:]
-# kustomize's suffix: the first 10 hex digits of a SHA-256, with 0, 1, 3, a and e
-# turned into g, h, k, m and t
-hashed = re.compile(r"(.+)-[2456789bcdfghkmt]{10}")
-built, generators = set(), {}
-with open(build_file) as f:
-    for doc in yaml.load_all(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
-        if not isinstance(doc, dict) or doc.get("kind") not in ("ConfigMap", "Secret"):
-            continue
-        meta = doc["metadata"]
-        key = (doc["kind"], meta.get("namespace") or default_ns)
-        built.add(key + (meta["name"],))
-        m = hashed.fullmatch(meta["name"])
-        if m and label in (meta.get("labels") or {}):
-            generators[key + (m.group(1),)] = (meta["name"], doc.get("type", ""))
-existing = {}
-with open(objects_file) as f:
-    for line in f.read().splitlines():
-        if not line:
-            continue
-        fields = line.split("\t")
-        if len(fields) != 8:
-            sys.exit("the ConfigMap and Secret list isn't in the expected form")
-        existing[tuple(fields[:3])] = fields[3:]
-with open(workloads_file) as f:
-    workloads = json.load(f)["items"]
-users = defaultdict(list)
-for w in workloads:
-    meta = w["metadata"]
-    users[meta.get("namespace", "")].append((f"{w['kind'].lower()}/{meta['name']}", json.dumps(w)))
-for (kind, ns, name), (typ, owned, applied, managed, helm) in sorted(existing.items()):
-    m = hashed.fullmatch(name)
-    gen = generators.get((kind, ns, m.group(1))) if m else None
-    if not gen or (kind, ns, name) in built:
-        continue
-    current, gen_type = gen
-    if (kind, ns, current) not in existing:
-        why = f"the build's {current} isn't in the cluster"
-    elif owned:
-        why = "it has an owner"
-    elif applied != "applied":
-        why = "kubectl apply didn't create it"
-    elif managed or helm:
-        why = f"it is managed by {managed or helm}"
-    elif typ != gen_type:
-        why = f"its type is {typ or 'none'}, the build's is {gen_type or 'none'}"
-    else:
-        using = [obj for obj, text in users[ns] if name in text]
-        why = ""
-        if using:
-            why = "in use by " + ", ".join(using[:3]) + (f" and {len(using) - 3} more" if len(using) > 3 else "")
-    print("\t".join(("keep", kind, ns, name, why) if why else ("delete", kind, ns, name)))
-PY
-  ); then
+      echo "$nothing couldn't list the ConfigMaps and Secrets in ${ns}."
+      return 1
+    fi
+    objects+="$out"$'\n'
+    if ! out=$($KUBECTL --context "$context" get pods,replicasets,replicationcontrollers,deployments,statefulsets,daemonsets,controllerrevisions,jobs,cronjobs \
+        -n "$ns" -o json); then
+      echo "$nothing couldn't list what might use them in ${ns}."
+      return 1
+    fi
+    workloads+="namespace ${ns}"$'\n'"$out"$'\n'
+  done
+  if ! selection=$(python3 "$ROOT/script/prune_generated.py" select <(printf '%s\n' "$plan") \
+      <(printf '%s' "$objects") <(printf '%s' "$workloads") "$GENERATED_LABEL" "$include_unlabelled" 2>&1); then
     echo "$nothing couldn't work out which are unused (${selection##*$'\n'})."
-    return 0
+    return 1
   fi
 
-  local action kind ns name why deleted=0 failed=0 kept=0
+  local action kind name why deleted=0 failed=0 kept=0
   while IFS=$'\t' read -r action kind ns name why; do
     if [[ "$action" == keep ]]; then
       kept=$((kept + 1))
@@ -886,7 +866,7 @@ PY
       echo "Would delete ${kind,,} ${ns}/${name}"
       deleted=$((deleted + 1))
     elif [[ "$action" == delete ]]; then
-      if $KUBECTL delete "${kind,,}" "$name" -n "$ns" > /dev/null; then
+      if $KUBECTL --context "$context" delete "${kind,,}" "$name" -n "$ns" --ignore-not-found --wait=false > /dev/null; then
         echo "Deleted unused generated ${kind,,} ${ns}/${name}"
         deleted=$((deleted + 1))
       else
@@ -904,12 +884,48 @@ PY
     fi
     echo "${summary}."
   fi
-  return 0
+  ((failed == 0))
+}
+
+# Hold .cache/apply.lock until this arcuscmd exits, or stop if another apply or
+# prune on this host holds it, so one can't create a generated object between
+# pruning's listing and its deletes.
+function _lock_apply() {
+  if ! command -v flock &> /dev/null; then
+    echo "Error: flock (util-linux) is needed to keep two applies from running at once; install it and try again."
+    exit 1
+  fi
+  mkdir -p "$ROOT/.cache"
+  exec {_ARCUS_APPLY_LOCK}> "$ROOT/.cache/apply.lock"
+  if ! flock -n "$_ARCUS_APPLY_LOCK"; then
+    echo "Error: another apply or prune is running on this host (it holds .cache/apply.lock); try again once it has finished."
+    exit 1
+  fi
+}
+
+# ./arcuscmd.sh prune [--dry-run] [--include-unlabelled]: what apply does last,
+# on its own, for the -local overlay as the last apply left it
+function prune() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run|--include-unlabelled) ;;
+      *) echo "Usage: ./arcuscmd.sh prune [--dry-run] [--include-unlabelled]"; return 1 ;;
+    esac
+  done
+  load
+  if [[ ! -d "overlays/${ARCUS_OVERLAY_NAME}-local" ]]; then
+    echo "Error: overlays/${ARCUS_OVERLAY_NAME}-local doesn't exist yet; run ./arcuscmd.sh apply first."
+    return 1
+  fi
+  _lock_apply
+  prune_generated "$@" "overlays/${ARCUS_OVERLAY_NAME}-local"
 }
 
 function apply() {
   # Apply the configuration
   load
+  _lock_apply
 
   if [ ! -d "overlays/${ARCUS_OVERLAY_NAME}" ] && [ "${ARCUS_OVERLAY_NAME}" != 'local-production-local' ]; then
     echo "Could not find overlay ${ARCUS_OVERLAY_NAME}"
@@ -1135,7 +1151,9 @@ function apply() {
   # Last, once everything else has worked. What this build made is never deleted,
   # and the revisions it replaced keep their ReplicaSets and ControllerRevisions
   # as rollout history, so what the old pods use stays even though apply doesn't
-  # wait for rollouts. It only reports; a failure here doesn't fail apply.
+  # wait for rollouts. Only copies with the label go; ./arcuscmd.sh prune
+  # --include-unlabelled takes the ones from before it. It only reports; a failure
+  # here doesn't fail apply.
   prune_generated "overlays/${ARCUS_OVERLAY_NAME}-local" || true
 
   _warn_no_load_balancer

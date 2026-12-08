@@ -3,11 +3,15 @@
 
 function check_prerequisites() {
   local missing=()
-  for cmd in curl git openssl sudo; do
+  for cmd in curl git openssl sudo flock python3; do
     if ! command -v "$cmd" &>/dev/null; then
       missing+=("$cmd")
     fi
   done
+  # apply reads its build with PyYAML to find the generated objects it may delete
+  if command -v python3 &>/dev/null && ! python3 -c 'import yaml' &>/dev/null; then
+    missing+=("PyYAML (python3-yaml)")
+  fi
 
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "Error: required commands not found: ${missing[*]}"

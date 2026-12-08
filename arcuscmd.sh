@@ -53,7 +53,13 @@ Setup:
   shell-setup         Add 'arcuscmd' shortcut to your shell config
 
 Deploy:
-  apply               Apply the current configuration to the cluster
+  apply               Apply the current configuration to the cluster, then delete the
+                        ConfigMaps and Secrets earlier applies generated that nothing
+                        uses any more (like prune)
+  prune               Delete those generated ConfigMaps and Secrets now
+                        --dry-run     List what it would delete, and why it keeps the rest
+                        --include-unlabelled  Also delete copies made before apply
+                                        labelled them (run with --dry-run first)
   deploy [svc...]     Rolling restart of services (all if none specified)
                         --pull        Force re-pull images, and run the schema jobs
                                         again, before restarting
@@ -155,6 +161,12 @@ setup)
 apply)
   _notify_start "Applying configuration"
   apply
+  ;;
+prune)
+  if [[ " ${*:2} " != *" --dry-run "* ]]; then
+    _notify_start "Deleting unused generated ConfigMaps and Secrets"
+  fi
+  prune "${@:2}"
   ;;
 k3s)
   setup_k3s
