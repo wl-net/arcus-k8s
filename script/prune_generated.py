@@ -9,7 +9,9 @@ plan BUILD DEFAULT_NS LABEL
 select PLAN OBJECTS WORKLOADS LABEL INCLUDE_UNLABELLED
     OBJECTS has the namespaces' ConfigMaps and Secrets, one per line: kind,
     namespace, name, type, "owned", "applied", app.kubernetes.io/managed-by,
-    "Helm", and the LABEL value. WORKLOADS has, for each namespace, a line
+    "Helm", and "=" followed by the LABEL's value, or nothing when the object
+    hasn't got the label (so an empty value isn't taken for no label).
+    WORKLOADS has, for each namespace, a line
     "namespace NS" and then that namespace's 'kubectl get -o json' List. Prints
     "delete KIND NS NAME" or "keep KIND NS NAME WHY" for each object named like
     an older copy of a generator's output.
@@ -109,8 +111,8 @@ def select(plan_file, objects_file, workloads_file, label, include_unlabelled):
             why = f"its type is {typ or 'none'}, the build's is {gen_type or 'none'}"
         elif using:
             why = "in use by " + ", ".join(using[:3]) + (f" and {len(using) - 3} more" if len(using) > 3 else "")
-        elif mark and mark != "kustomize":
-            why = f"its {label} label is {mark}"
+        elif mark and mark != "=kustomize":
+            why = f"its {label} label is {mark.removeprefix('=') or 'empty'}"
         elif not mark and include_unlabelled != "yes":
             why = f"it has no {label} label (made before the label existed?); --include-unlabelled would delete it"
         print("\t".join(("keep", kind, ns, name, why) if why else ("delete", kind, ns, name)))

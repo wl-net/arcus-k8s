@@ -8,16 +8,19 @@ function check_prerequisites() {
       missing+=("$cmd")
     fi
   done
-  # apply reads its build with PyYAML to find the generated objects it may delete
-  if command -v python3 &>/dev/null && ! python3 -c 'import yaml' &>/dev/null; then
-    missing+=("PyYAML (python3-yaml)")
-  fi
-
+  local status=0
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "Error: required commands not found: ${missing[*]}"
     echo "Install them before running setup."
-    return 1
+    status=1
   fi
+  # apply reads its build with PyYAML to find the generated objects it may delete.
+  # It runs python3 -I, which doesn't look in a user's pip --user packages.
+  if command -v python3 &>/dev/null && ! python3 -I -c 'import yaml' &>/dev/null; then
+    echo "Error: Python's PyYAML module isn't installed; on Debian or Ubuntu: sudo apt install python3-yaml"
+    status=1
+  fi
+  return "$status"
 }
 
 function setup_k3s() {

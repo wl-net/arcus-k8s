@@ -5,6 +5,7 @@
 # 'kubectl label --local', which needs no cluster; records every call; and fails
 # the call named in $FAIL. Needs bash, kubectl, python3 and PyYAML.
 set -euo pipefail
+shopt -s inherit_errexit
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 # shellcheck source=tests/lib.sh
@@ -16,7 +17,7 @@ ROOT=$(cd "$HERE/.." && pwd)
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-python3 "$HERE/fixtures/prune/make_fixtures.py" "$WORK"
+python3 -I "$HERE/fixtures/prune/make_fixtures.py" "$WORK"
 REAL_KUBECTL=$(command -v kubectl)
 CALLS=$WORK/calls
 FAIL="" FAIL_NS="" FAIL_DELETE="" CTX_NS="" OBJECTS_RAW="" WORKLOADS_MODE=""
@@ -54,7 +55,7 @@ function stub_kubectl() {
     "get configmaps,secrets")
       if [[ "$FAIL" == objects && "$ns" == "${FAIL_NS:-$ns}" ]]; then
         # as kubectl does when one of several types fails: the ConfigMaps came back
-        printf 'ConfigMap\t%s\tgrafana-alerting-5b6t9244hk\t\t\tapplied\t\t\tkustomize\n' "$ns"
+        printf 'ConfigMap\t%s\tgrafana-alerting-5b6t9244hk\t\t\tapplied\t\t\t=kustomize\n' "$ns"
         echo 'Error from server (Forbidden): secrets is forbidden' >&2; return 1
       fi
       if [[ -n "$OBJECTS_RAW" ]]; then printf '%s\n' "$OBJECTS_RAW"; return 0; fi
@@ -105,6 +106,7 @@ Keeping configmap default/grafana-alerting-2bt8hh748b: it is managed by Helm
 Would delete configmap default/grafana-alerting-f9kd978ktf
 Keeping configmap default/grafana-alerting-k24g6fc82h: $NOLABEL
 Keeping configmap default/grafana-alerting-k6cc5th528: its arcus.io/generated-by label is other
+Keeping configmap default/grafana-alerting-m2c4f6h8k9: its arcus.io/generated-by label is empty
 Keeping configmap default/grafana-alerting-t6kgmb2gh7: it has an owner
 Keeping configmap default/grafana-alerting-tcbcbgg4f4: kubectl apply didn't create it
 Keeping configmap default/grafana-alerting-tt65fd2fgf: it is managed by Helm
@@ -129,11 +131,11 @@ Keeping secret default/grafana-notifications-5t869t6bf8: in use by pod/puller
 Keeping secret default/grafana-notifications-9m8c97h6g7: in use by pod/csi-user
 Keeping secret default/grafana-notifications-bcdfghkm24: $NOLABEL
 Keeping secret default/grafana-notifications-t6kgmb2gh7: its type is kubernetes.io/tls, the build's is Opaque
-6 would be deleted, 23 kept."
+6 would be deleted, 24 kept."
 rc=0; out=$(run --dry-run overlay) || rc=$?
 check "dry run: returns 0" "0" "$rc"
 check "dry run: selection" "$(sort <<< "$expected_dry")" "$(sort <<< "$out")"
-check "dry run: the note first, the summary last" "$NOTE|6 would be deleted, 23 kept." "${out%%$'\n'*}|${out##*$'\n'}"
+check "dry run: the note first, the summary last" "$NOTE|6 would be deleted, 24 kept." "${out%%$'\n'*}|${out##*$'\n'}"
 check "dry run: no delete calls" "" "$(deletes)"
 check "dry run: lists each namespace on its own, never all of them" \
   "get configmaps,secrets -n default|get configmaps,secrets -n monitoring|get pods -n default|get pods -n monitoring" \
@@ -149,10 +151,13 @@ check "include unlabelled: what it adds" "Would delete configmap default/grafana
 Would delete configmap default/grafana-dashboards-bdfg4kc2mh
 Would delete secret default/grafana-notifications-bcdfghkm24" \
   "$(comm -13 <(grep '^Would' <<< "$expected_dry" | sort) <(grep '^Would' <<< "$out" | sort))"
-check "include unlabelled: keeps the rest" "9 would be deleted, 20 kept." "${out##*$'\n'}"
+check "include unlabelled: keeps the rest" "9 would be deleted, 21 kept." "${out##*$'\n'}"
 check "include unlabelled: another label value still keeps it" \
   "Keeping configmap default/grafana-alerting-k6cc5th528: its arcus.io/generated-by label is other" \
   "$(grep k6cc5th528 <<< "$out")"
+check "include unlabelled: so does the label with an empty value" \
+  "Keeping configmap default/grafana-alerting-m2c4f6h8k9: its arcus.io/generated-by label is empty" \
+  "$(grep m2c4f6h8k9 <<< "$out")"
 
 # 3. For real: the six deletes, with kind, namespace and context
 rc=0; out=$(run overlay) || rc=$?
@@ -249,13 +254,18 @@ WORKLOADS_MODE=""
 # The selection itself refuses when a namespace it would delete in wasn't listed,
 # and never takes a generator's own object, even with no "built" line for it
 printf 'generator\tConfigMap\tdefault\tgrafana-alerting\tgrafana-alerting-bh45248fdt\t\n' > "$WORK/plan"
-printf 'ConfigMap\tdefault\t%s\t\t\tapplied\t\t\tkustomize\n' grafana-alerting-bh45248fdt grafana-alerting-27dh5dkht4 > "$WORK/objects"
+printf 'ConfigMap\tdefault\t%s\t\t\tapplied\t\t\t=kustomize\n' grafana-alerting-bh45248fdt grafana-alerting-27dh5dkht4 > "$WORK/objects"
 printf 'namespace monitoring\n{"apiVersion": "v1", "kind": "List", "items": []}\n' > "$WORK/workloads"
-rc=0; out=$(python3 "$ROOT/script/prune_generated.py" select "$WORK/plan" "$WORK/objects" "$WORK/workloads" arcus.io/generated-by no 2>&1) || rc=$?
+rc=0; out=$(python3 -I "$ROOT/script/prune_generated.py" select "$WORK/plan" "$WORK/objects" "$WORK/workloads" arcus.io/generated-by no 2>&1) || rc=$?
 check "selection: a namespace without its list" "1|nothing was listed for what might use them in default" "$rc|$out"
 printf 'namespace default\n{"apiVersion": "v1", "kind": "List", "items": []}\n' > "$WORK/workloads"
-out=$(python3 "$ROOT/script/prune_generated.py" select "$WORK/plan" "$WORK/objects" "$WORK/workloads" arcus.io/generated-by no)
+out=$(python3 -I "$ROOT/script/prune_generated.py" select "$WORK/plan" "$WORK/objects" "$WORK/workloads" arcus.io/generated-by no)
 check "selection: the same with its list" $'delete\tConfigMap\tdefault\tgrafana-alerting-27dh5dkht4' "$out"
+# An object in the build that only looks like an older copy (a resource of the
+# kustomization named like one) is no candidate either
+printf 'built\tConfigMap\tdefault\tgrafana-alerting-27dh5dkht4\n' >> "$WORK/plan"
+out=$(python3 -I "$ROOT/script/prune_generated.py" select "$WORK/plan" "$WORK/objects" "$WORK/workloads" arcus.io/generated-by no)
+check "selection: nothing in the build is a candidate" "" "$out"
 
 function python3() { return 127; }
 rc=0; out=$(run overlay) || rc=$?

@@ -28,7 +28,7 @@ jobs:
         # kubectl (offline, no cluster), python3 with PyYAML, and flock for apply's lock
         run: |
           kubectl version --client
-          python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+          python3 -I -c 'import yaml; print("PyYAML", yaml.__version__)'
           flock --version
       - name: Run the tests
         run: |

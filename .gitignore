@@ -6,3 +6,4 @@ overlays/local-production-cluster-local
 secret/
 .temp
 converted
+__pycache__/

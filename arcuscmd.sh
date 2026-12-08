@@ -159,10 +159,13 @@ setup)
   fi
   ;;
 apply)
+  # the lock first, so a run turned away because another holds it posts nothing
+  _lock_apply
   _notify_start "Applying configuration"
   apply
   ;;
 prune)
+  _lock_apply
   if [[ " ${*:2} " != *" --dry-run "* ]]; then
     _notify_start "Deleting unused generated ConfigMaps and Secrets"
   fi

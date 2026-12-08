@@ -18,7 +18,7 @@ def obj(kind, name, ns="default", applied=True, typ=None, owner=False, annotatio
     if ann:
         meta["annotations"] = ann
     lab = dict(labels or {})
-    if mark:
+    if mark is not None:
         lab[MARK] = mark
     if lab:
         meta["labels"] = lab
@@ -57,7 +57,7 @@ objects = [
     obj(CM, "prometheus-config-672bg74dmt"),          # StatefulSet
     obj(CM, "prometheus-config-79d2gbh88t"),          # DaemonSet
     obj(CM, "prometheus-config-b5tg7bt2bb"),          # ReplicationController
-    obj(CM, "prometheus-config-cbhbhh4kmg", mark=""),  # unlabelled, old ReplicaSet
+    obj(CM, "prometheus-config-cbhbhh4kmg", mark=None),  # unlabelled, old ReplicaSet
     obj(S, "grafana-notifications-5b6t9244hk", typ="Opaque"),  # Pod, secret volume
     obj(S, "grafana-notifications-5t869t6bf8", typ="Opaque"),  # Pod, imagePullSecrets
     obj(S, "grafana-notifications-9m8c97h6g7", typ="Opaque"),  # Pod, csi nodePublishSecretRef
@@ -67,11 +67,12 @@ objects = [
     obj(CM, "grafana-alerting-tt65fd2fgf", annotations={"meta.helm.sh/release-name": "grafana"}),
     obj(CM, "grafana-alerting-2bt8hh748b", labels={"app.kubernetes.io/managed-by": "Helm"}),
     obj(CM, "grafana-alerting-k6cc5th528", mark="other"),      # someone else's label value
+    obj(CM, "grafana-alerting-m2c4f6h8k9", mark=""),           # the label with no value isn't the label missing
     obj(S, "grafana-notifications-t6kgmb2gh7", typ="kubernetes.io/tls"),
     # unlabelled and unused: kept unless --include-unlabelled
-    obj(CM, "grafana-alerting-k24g6fc82h", mark=""),
-    obj(CM, "grafana-dashboards-bdfg4kc2mh", mark=""),
-    obj(S, "grafana-notifications-bcdfghkm24", typ="Opaque", mark=""),
+    obj(CM, "grafana-alerting-k24g6fc82h", mark=None),
+    obj(CM, "grafana-dashboards-bdfg4kc2mh", mark=None),
+    obj(S, "grafana-notifications-bcdfghkm24", typ="Opaque", mark=None),
     # the build's loki-config-h559b22tk2 isn't in the cluster: keep its siblings
     obj(CM, "loki-config-t78m2c89ch"),
     # never candidates
@@ -86,10 +87,10 @@ objects = [
     obj(CM, "my-app-bcdfghkm24"),
     obj(CM, "legacy-cm-bcdfghkm24"),                            # legacy-cm isn't labelled in the build
     obj(CM, "alloy-config"),
-    obj(CM, "kube-root-ca.crt", applied=False, mark=""),
-    obj(CM, "arcus-config", mark=""),
-    obj(S, "default-token-fhqwb", typ="kubernetes.io/service-account-token", applied=False, mark=""),
-    obj(S, "nginx-production-tls", typ="kubernetes.io/tls", applied=False, mark=""),
+    obj(CM, "kube-root-ca.crt", applied=False, mark=None),
+    obj(CM, "arcus-config", mark=None),
+    obj(S, "default-token-fhqwb", typ="kubernetes.io/service-account-token", applied=False, mark=None),
+    obj(S, "nginx-production-tls", typ="kubernetes.io/tls", applied=False, mark=None),
 ]
 
 

@@ -773,8 +773,9 @@ GENERATED_LABEL='arcus.io/generated-by'
 #     its namespace mentions its name anywhere, which covers volumes, projected
 #     sources, envFrom, env valueFrom and imagePullSecrets. A new kind of
 #     consumer has to be added to that list (and to CLAUDE.md's).
-#   - it carries the label as well; with --include-unlabelled, having no
-#     arcus.io/generated-by label at all will do (copies from before the label)
+#   - it carries the label as well, with the value kustomize; with
+#     --include-unlabelled, having no arcus.io/generated-by label at all will do
+#     (copies from before the label), but an empty value still won't
 # The selection is in prune_generated.py. If the build, or anything it lists,
 # fails, it deletes nothing, says so and returns 1; a delete that fails also
 # returns 1. kubectl fetches whole Secrets, but the template passes on only their
@@ -809,7 +810,7 @@ function prune_generated() {
     echo "$nothing couldn't read the namespace of kubectl's context ${context}."
     return 1
   fi
-  if ! plan=$(python3 "$ROOT/script/prune_generated.py" plan <(printf '%s\n' "$build") \
+  if ! plan=$(python3 -I "$ROOT/script/prune_generated.py" plan <(printf '%s\n' "$build") \
       "${namespace:-default}" "$GENERATED_LABEL" 2>&1); then
     echo "$nothing couldn't read the build of ${dir} (${plan##*$'\n'})."
     return 1
@@ -830,13 +831,16 @@ function prune_generated() {
   fi
 
   for ns in "${namespaces[@]}"; do
+    # The last field is "=" and the label's value, or nothing without the label,
+    # so an empty value doesn't pass for no label ($k and $v are the template's)
+    # shellcheck disable=SC2016
     if ! out=$($KUBECTL --context "$context" get configmaps,secrets -n "$ns" -o go-template='{{range .items}}
 {{- .kind}}{{"\t"}}{{.metadata.namespace}}{{"\t"}}{{.metadata.name}}{{"\t"}}{{with .type}}{{.}}{{end}}{{"\t"}}
 {{- with .metadata.ownerReferences}}owned{{end}}{{"\t"}}
 {{- with .metadata.annotations}}{{with index . "kubectl.kubernetes.io/last-applied-configuration"}}applied{{end}}{{end}}{{"\t"}}
 {{- with .metadata.labels}}{{with index . "app.kubernetes.io/managed-by"}}{{.}}{{end}}{{end}}{{"\t"}}
 {{- with .metadata.annotations}}{{with index . "meta.helm.sh/release-name"}}Helm{{end}}{{end}}{{"\t"}}
-{{- with .metadata.labels}}{{with index . "arcus.io/generated-by"}}{{.}}{{end}}{{end}}{{"\n"}}
+{{- with .metadata.labels}}{{range $k, $v := .}}{{if eq $k "arcus.io/generated-by"}}={{$v}}{{end}}{{end}}{{end}}{{"\n"}}
 {{- end}}'); then
       echo "$nothing couldn't list the ConfigMaps and Secrets in ${ns}."
       return 1
@@ -849,7 +853,7 @@ function prune_generated() {
     fi
     workloads+="namespace ${ns}"$'\n'"$out"$'\n'
   done
-  if ! selection=$(python3 "$ROOT/script/prune_generated.py" select <(printf '%s\n' "$plan") \
+  if ! selection=$(python3 -I "$ROOT/script/prune_generated.py" select <(printf '%s\n' "$plan") \
       <(printf '%s' "$objects") <(printf '%s' "$workloads") "$GENERATED_LABEL" "$include_unlabelled" 2>&1); then
     echo "$nothing couldn't work out which are unused (${selection##*$'\n'})."
     return 1
@@ -887,20 +891,40 @@ function prune_generated() {
   ((failed == 0))
 }
 
-# Hold .cache/apply.lock until this arcuscmd exits, or stop if another apply or
-# prune on this host holds it, so one can't create a generated object between
-# pruning's listing and its deletes.
+# Hold the lock for the cluster kubectl points at until this arcuscmd exits, or
+# stop if another apply or prune against it on this host holds it, from this
+# checkout or any other, so one can't create a generated object between pruning's
+# listing and its deletes. The lock file is named from a hash of the cluster's API
+# server URL (the context name is "default" on every k3s node). If the URL can't
+# be read, it locks this checkout only and says so.
+_ARCUS_APPLY_LOCK=""  # the lock's file descriptor, once this process holds it
 function _lock_apply() {
+  if [[ -n "${_ARCUS_APPLY_LOCK:-}" ]]; then
+    return 0  # this process holds it already
+  fi
   if ! command -v flock &> /dev/null; then
     echo "Error: flock (util-linux) is needed to keep two applies from running at once; install it and try again."
     exit 1
   fi
-  mkdir -p "$ROOT/.cache"
-  exec {_ARCUS_APPLY_LOCK}> "$ROOT/.cache/apply.lock"
-  if ! flock -n "$_ARCUS_APPLY_LOCK"; then
-    echo "Error: another apply or prune is running on this host (it holds .cache/apply.lock); try again once it has finished."
+  local server dir file what
+  if server=$($KUBECTL config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2> /dev/null) && [[ -n "$server" ]]; then
+    dir="${XDG_CACHE_HOME:-$HOME/.cache}/arcus-k8s"
+    file="$dir/apply-$(printf '%s' "$server" | sha256sum | cut -c1-16).lock"
+    what="against this cluster (${server})"
+  else
+    echo "Warning: couldn't read the cluster's API server from kubectl's config, so only applies from this checkout are kept out (.cache/apply.lock)."
+    dir="$ROOT/.cache"
+    file="$dir/apply.lock"
+    what="from this checkout"
+  fi
+  mkdir -p "$dir"
+  local fd
+  exec {fd}> "$file"
+  if ! flock -n "$fd"; then
+    echo "Error: another apply or prune ${what} is running on this host (it holds ${file}); try again once it has finished."
     exit 1
   fi
+  _ARCUS_APPLY_LOCK=$fd
 }
 
 # ./arcuscmd.sh prune [--dry-run] [--include-unlabelled]: what apply does last,
@@ -1131,7 +1155,8 @@ function apply() {
   # Show what would change before applying, leaving out the schema jobs, which
   # were just run. kubectl diff exits 0 = no diff, 1 = has diff, >1 = error.
   # script/kubectl-diff.sh blanks the last-applied annotation, which holds a
-  # Secret's data where kubectl's own masking doesn't reach. The path is relative,
+  # Secret's data where kubectl's own masking doesn't reach, in what it prints;
+  # its exit status still counts a change there. The path is relative,
   # like apply's others, since kubectl splits KUBECTL_EXTERNAL_DIFF at spaces.
   local diff_exit=0
   KUBECTL_EXTERNAL_DIFF=script/kubectl-diff.sh \

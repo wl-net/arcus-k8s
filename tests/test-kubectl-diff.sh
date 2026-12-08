@@ -2,7 +2,7 @@
 # Tests script/kubectl-diff.sh, apply's KUBECTL_EXTERNAL_DIFF, on directories laid
 # out as kubectl diff lays them out: no last-applied annotation value (where a
 # Secret's data hides) reaches the output, the rest of the diff does, and the
-# exit status is diff's. Every value below is made up.
+# exit status is that of the real directories. Every value below is made up.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
@@ -90,6 +90,42 @@ rm -rf "$WORK/MERGED-2"
 cp -r "$WORK/LIVE-1" "$WORK/MERGED-2"
 rc=0; out=$("$DIFF" "$WORK/LIVE-1" "$WORK/MERGED-2") || rc=$?
 check "no differences: exit 0, no output" "0|" "$rc|$out"
+
+# Only the annotation differs: still a difference (apply must apply), said in one
+# line, since the masked copies are the same
+mkdir "$WORK/LIVE-3" "$WORK/MERGED-4"
+cp "$WORK/LIVE-1/v1.Secret.default.notifications-8mcd9c475k" "$WORK/LIVE-3/"
+sed 's/RkFLRS1MSVZFLVZBTFVF/RkFLRS1DSEFOR0VE/' "$WORK/LIVE-3/v1.Secret.default.notifications-8mcd9c475k" \
+  > "$WORK/MERGED-4/v1.Secret.default.notifications-8mcd9c475k"
+rc=0; out=$("$DIFF" "$WORK/LIVE-3" "$WORK/MERGED-4") || rc=$?
+check "only the annotation differs: exit 1, one line saying so" \
+  "1|Only the kubectl.kubernetes.io/last-applied-configuration annotation differs; its value isn't shown." "$rc|$out"
+
+# A double-quoted value folded over lines, as kubectl writes a string with
+# characters it escapes (an emoji here, escaped and as it is), a continuation
+# line starting with a backslash, and a sibling after it
+mkdir "$WORK/LIVE-5" "$WORK/MERGED-6"
+cat > "$WORK/LIVE-5/v1.Secret.default.quoted" <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: "{\"apiVersion\":\"v1\",\"data\":{\"k\":\"RkFLRS1RVU9URUQ=\"},\"kind\":\"Secret\",\"metadata\":{\"annotations\":{\"note\":\"FAKE
+      wave \U0001F44B 👋\"},\"name\":\"quoted\"},\"type\":\"Opaque\"}\n\
+      \ FAKE-TAIL"
+    other: quoted-1
+  name: quoted
+type: Opaque
+EOF
+sed 's/RkFLRS1RVU9URUQ=/RkFLRS1RVU9URUQy/; s/quoted-1/quoted-2/' "$WORK/LIVE-5/v1.Secret.default.quoted" \
+  > "$WORK/MERGED-6/v1.Secret.default.quoted"
+rc=0; out=$("$DIFF" "$WORK/LIVE-5" "$WORK/MERGED-6") || rc=$?
+check "double-quoted, folded: exit 1" "1" "$rc"
+check "double-quoted, folded: no part of the value in the output" "" \
+  "$(grep -E 'RkFLRS|FAKE|U0001F44B|👋|"data"' <<< "$out" || true)"
+check "double-quoted, folded: the key masked, the sibling's change shown" \
+  "     kubectl.kubernetes.io/last-applied-configuration: '***'|-    other: quoted-1|+    other: quoted-2" \
+  "$(grep -E 'last-applied|^[-+] +other:' <<< "$out" | paste -sd'|')"
 
 # An object kubectl would create: only in MERGED
 rm -rf "$WORK/LIVE-1"/*

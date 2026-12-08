@@ -32,7 +32,7 @@ You either need access to a Kubernetes environment, or suitable bare metal to ru
 
 Arcus needs a Cassandra cluster, Kafka and ZooKeeper running outside Kubernetes. `./arcuscmd.sh configure` asks for their addresses.
 
-The host that runs `arcuscmd.sh` needs `curl`, `git`, `openssl`, `sudo`, `flock` (util-linux) and `python3` with PyYAML (`python3-yaml` on Debian and Ubuntu); `setup` checks for them. `apply` uses PyYAML to find the generated ConfigMaps and Secrets it may delete, and `validate` to check the manifests.
+The host that runs `arcuscmd.sh` needs `curl`, `git`, `openssl`, `sudo`, `flock` (util-linux) and `python3` with PyYAML (`python3-yaml` on Debian and Ubuntu; `apply` runs `python3 -I`, which doesn't see a `pip install --user` copy); `setup` checks for them. `apply` uses PyYAML to find the generated ConfigMaps and Secrets it may delete, and `validate` to check the manifests.
 
 In order to create an account, you will need to have a SmartyStreets account (for address verification).
 
