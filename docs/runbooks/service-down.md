@@ -58,8 +58,12 @@ or `kubectl rollout undo deployment/<app>` for one service.
 
 For the `traefik` job, Traefik runs in `kube-system`, not under an `app`
 label: `kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik`,
-`./arcuscmd.sh httplogs` for its log, and `./arcuscmd.sh install traefik` to
-reinstall it. With Traefik down, every public URL fails too
+`./arcuscmd.sh httplogs` for its log, and
+`kubectl -n kube-system rollout restart deployment/traefik` to restart it.
+`./arcuscmd.sh install traefik` re-applies its HelmChartConfig, which changes
+nothing when the file is unchanged, and reports whether k3s's last
+`helm-install-traefik` Job succeeded and any configuration error in Traefik's
+log. With Traefik down, every public URL fails too
 ([Public Endpoint Unreachable](public-endpoint-unreachable.md)).
 
 ## Related alerts

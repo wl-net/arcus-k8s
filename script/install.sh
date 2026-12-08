@@ -229,7 +229,7 @@ function install_traefik() {
   # Traefik is bundled with k3s. We configure it via a HelmChartConfig in
   # kube-system; k3s's helm controller reconciles the chart. Requires k3s to
   # be installed WITHOUT --disable=traefik.
-  local file=config/traefik-config.yaml old_job since out
+  local file=config/traefik-config.yaml before after old_job old_pod pod start=$SECONDS failed=0
   if [[ -n "${ARCUS_PROXY_REAL_IP-}" ]]; then
     mkdir -p "overlays/${ARCUS_OVERLAY_NAME}-local"
     file="overlays/${ARCUS_OVERLAY_NAME}-local/traefik-config.yaml"
@@ -238,38 +238,102 @@ function install_traefik() {
   fi
   # A changed HelmChartConfig makes the helm controller replace the
   # helm-install-traefik Job, which runs helm upgrade. Under failurePolicy
-  # retry a failed upgrade only runs again, quietly, so wait for the new Job
-  # and then read the Traefik that came of it.
+  # retry a failed upgrade only runs again, quietly, so check the Job and the
+  # Traefik that came of it. Only a failed or stuck Job and configuration errors
+  # in Traefik's log count as failures; the caller carries on either way.
+  before=$($KUBECTL get helmchartconfig traefik -n kube-system -o jsonpath='{.spec}' 2>/dev/null) || true
   old_job=$($KUBECTL get job -n kube-system helm-install-traefik -o jsonpath='{.metadata.uid}' 2>/dev/null) || true
-  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  out=$($KUBECTL apply -f "$file") || return 1
-  echo "$out"
-  if [[ "$out" == *" unchanged" ]]; then
-    return 0
+  old_pod=$(_newest_traefik_pod)
+  $KUBECTL apply -f "$file" || return 1
+  after=$($KUBECTL get helmchartconfig traefik -n kube-system -o jsonpath='{.spec}' 2>/dev/null) || true
+
+  if [[ -n "$before" && "$before" == "$after" ]]; then
+    echo "Traefik's HelmChartConfig is unchanged; checking its last upgrade and Traefik's log..."
+    _wait_for_traefik_job || failed=1
+    pod=$(_newest_traefik_pod)
+    if [[ -z "$pod" ]]; then
+      echo "WARNING: no Traefik pod is running. Check: kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik"
+    else
+      _check_traefik_log "$pod" || failed=1
+    fi
+    return "$failed"
   fi
-  _wait_for_traefik_chart "$old_job" || return 1
-  _wait_for_rollout kube-system deployment/traefik || return 1
-  _check_traefik_log "$since"
+
+  echo "Waiting for k3s to upgrade Traefik's chart..."
+  if _wait_for_new_traefik_job "$old_job"; then
+    _wait_for_traefik_job || failed=1
+  fi
+  _wait_for_rollout kube-system deployment/traefik || failed=1
+  # Traefik builds its configuration a few seconds after it starts
+  sleep 10
+  pod=$(_newest_traefik_pod)
+  if [[ -z "$pod" ]]; then
+    echo "WARNING: no Traefik pod is running. Check: kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik"
+  elif [[ "$pod" != "$old_pod" ]]; then
+    _check_traefik_log "$pod" || failed=1
+  else
+    # Same pod (only the file provider's ConfigMap changed, which it reloads):
+    # its log since the apply, timed by the cluster rather than this clock
+    _check_traefik_log "$pod" "$((SECONDS - start + 5))s" || failed=1
+  fi
+  return "$failed"
 }
 
-# Wait for the helm-install-traefik Job that replaces the one with UID $1 (empty
-# if there was none) to complete. If it doesn't within 5 minutes, print the log
-# of its latest attempt; the helm controller keeps retrying it.
-function _wait_for_traefik_chart() {
-  local old=$1 uid deadline=$((SECONDS + 120)) pod
-  echo "Waiting for k3s to upgrade Traefik's chart..."
-  until uid=$($KUBECTL get job -n kube-system helm-install-traefik -o jsonpath='{.metadata.uid}' 2>/dev/null) \
-      && [[ -n "$uid" && "$uid" != "$old" ]]; do
+function _newest_traefik_pod() {
+  $KUBECTL get pods -n kube-system -l app.kubernetes.io/name=traefik \
+    --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null || true
+}
+
+# Wait for the helm controller to replace the helm-install-traefik Job that had
+# UID $1 (empty if there was none). It waits for the old Job's pods to finish
+# first, so keep waiting while it has some, for up to 10 minutes in all. If no
+# new Job turns up, warn and return 1: nothing changed for k3s to apply, or
+# Traefik or the helm controller is disabled.
+function _wait_for_new_traefik_job() {
+  local old=$1 uid active deadline=$((SECONDS + 120)) limit=$((SECONDS + 600))
+  while true; do
+    IFS='|' read -r uid active < <($KUBECTL get job -n kube-system helm-install-traefik \
+      -o jsonpath='{.metadata.uid}|{.status.active}' 2>/dev/null || true; echo)
+    if [[ -n "$uid" && "$uid" != "$old" ]]; then
+      return 0
+    fi
+    if [[ -n "$uid" && "${active:-0}" -gt 0 ]] && ((deadline < limit)); then
+      deadline=$((SECONDS + 120 < limit ? SECONDS + 120 : limit))
+    fi
     if ((SECONDS >= deadline)); then
-      echo "k3s hasn't started a new helm-install-traefik Job after 2 minutes. Check: kubectl get helmchart,job -n kube-system"
+      echo "WARNING: k3s hasn't started a new helm-install-traefik Job. Unless the release already matches"
+      echo "this config, k3s may run with --disable=traefik or --disable-helm-controller."
+      echo "Check: kubectl get helmchart,helmchartconfig,job -n kube-system"
       return 1
     fi
     sleep 2
   done
-  if $KUBECTL wait -n kube-system --for=condition=complete job/helm-install-traefik --timeout=300s > /dev/null 2>&1; then
-    return 0
-  fi
-  echo "helm-install-traefik hasn't succeeded after 5 minutes, and k3s keeps retrying it. Its latest attempt's log:"
+}
+
+# Wait up to 5 minutes for job/helm-install-traefik to complete. Fails, with its
+# latest attempt's log, if it reports Failed or hasn't completed by then (k3s
+# keeps retrying it). A missing Job is only warned about.
+function _wait_for_traefik_job() {
+  local uid complete failed_cond deadline=$((SECONDS + 300)) pod
+  while true; do
+    IFS='|' read -r uid complete failed_cond < <($KUBECTL get job -n kube-system helm-install-traefik \
+      -o jsonpath='{.metadata.uid}|{.status.conditions[?(@.type=="Complete")].status}|{.status.conditions[?(@.type=="Failed")].status}' \
+      2>/dev/null || true; echo)
+    if [[ -z "$uid" ]]; then
+      echo "WARNING: there is no helm-install-traefik Job. Check: kubectl get helmchart,job -n kube-system"
+      return 0
+    fi
+    [[ "$complete" != "True" ]] || return 0
+    if [[ "$failed_cond" == "True" ]]; then
+      echo "helm-install-traefik failed. Its latest attempt's log:"
+      break
+    fi
+    if ((SECONDS >= deadline)); then
+      echo "helm-install-traefik hasn't succeeded after 5 minutes, and k3s keeps retrying it. Its latest attempt's log:"
+      break
+    fi
+    sleep 5
+  done
   pod=$($KUBECTL get pods -n kube-system -l batch.kubernetes.io/job-name=helm-install-traefik \
     --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null) || true
   if [[ -n "$pod" ]]; then
@@ -280,23 +344,29 @@ function _wait_for_traefik_chart() {
 
 # Traefik turns Ready even when its configuration doesn't build: it logs the
 # error and carries on without what it couldn't build, and without the hsts
-# middleware every router on 443 answers 404. Report those errors from the
-# newest Traefik pod's log since $1 (RFC 3339).
+# middleware every router on 443 answers 404. Fail on those errors in Traefik
+# pod $1's log, all of it or since $2 (a duration, e.g. 95s). Any other "does
+# not exist" is only a warning: an Ingress's @kubernetescrd middleware can be
+# logged missing once at startup, before the CRD provider has loaded it.
 function _check_traefik_log() {
-  local since=$1 pod errors line
-  # It builds its configuration a few seconds after it starts
-  sleep 10
-  pod=$($KUBECTL get pods -n kube-system -l app.kubernetes.io/name=traefik \
-    --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null) || true
-  if [[ -z "$pod" ]]; then
-    echo "Couldn't find a Traefik pod to check. Check: kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik"
-    return 1
+  local pod=$1 since=${2-} log fatal other line
+  local -a args=()
+  [[ -z "$since" ]] || args=(--since="$since")
+  if ! log=$($KUBECTL logs -n kube-system "$pod" "${args[@]}"); then
+    echo "WARNING: couldn't read the log of Traefik's pod $pod (above), so its configuration wasn't checked"
+    return 0
   fi
-  errors=$($KUBECTL logs -n kube-system "$pod" --since-time="$since" 2>&1 \
-    | grep -E 'building configuration|middleware .* does not exist' | tail -n 10) || true
-  if [[ -n "$errors" ]]; then
+  local file_mw='middleware \\?"[^"]*@file\\?" does not exist'
+  fatal=$(grep -E "building configuration|${file_mw}|watcher callback" <<< "$log" | tail -n 10) || true
+  other=$(grep -E 'does not exist' <<< "$log" | grep -v -E "$file_mw" | tail -n 5) || true
+  if [[ -n "$other" ]]; then
+    echo "WARNING: Traefik ($pod) logged something missing; at startup that can be an Ingress's middleware"
+    echo "its CRD provider hadn't loaded yet:"
+    while IFS= read -r line; do echo "  $line"; done <<< "$other"
+  fi
+  if [[ -n "$fatal" ]]; then
     echo "Traefik ($pod) couldn't build part of its configuration:"
-    while IFS= read -r line; do echo "  $line"; done <<< "$errors"
+    while IFS= read -r line; do echo "  $line"; done <<< "$fatal"
     return 1
   fi
 }
@@ -345,7 +415,7 @@ function _warn_no_load_balancer() {
 
 function install() {
   load
-  local targets=("$@")
+  local targets=("$@") failed=0
   if [[ ${#targets[@]} -eq 0 ]]; then
     targets=(traefik cert-manager)
     # MetalLB first, so Traefik's Service gets its address as soon as it can
@@ -356,7 +426,8 @@ function install() {
   for target in "${targets[@]}"; do
     case "$target" in
       metallb)      install_metallb ;;
-      traefik)      install_traefik ;;
+      # Traefik's checks after the apply don't hold up the other components
+      traefik)      install_traefik || failed=1 ;;
       cert-manager) install_certmanager ;;
       *)
         echo "Unknown component: $target"
@@ -367,5 +438,14 @@ function install() {
   done
   if [[ $# -eq 0 ]]; then
     _warn_no_load_balancer
+  fi
+  if ((failed)); then
+    echo ""
+    if ((${#targets[@]} > 1)); then
+      echo "Traefik's upgrade or configuration failed (above); the other components were installed."
+    else
+      echo "Traefik's upgrade or configuration failed (above)."
+    fi
+    return 1
   fi
 }

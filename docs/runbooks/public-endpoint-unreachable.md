@@ -39,8 +39,11 @@ By where it stops:
   the public IP changed. Dynamic DNS or the health check in the AWS console.
 - **Connection refused / timeout**: port forwarding 80/443 on the router to
   the Traefik LoadBalancer IP (`kubectl get svc -n kube-system traefik`;
-  with MetalLB, the pool in `.config/subnet`). `./arcuscmd.sh install traefik`
-  reinstalls Traefik if it is gone.
+  with MetalLB, the pool in `.config/subnet`). If Traefik's Service or pods
+  are gone, k3s's chart didn't install: `kubectl get helmchart,job -n kube-system`
+  and `kubectl logs -n kube-system job/helm-install-traefik` say why.
+  `./arcuscmd.sh install traefik` re-applies the HelmChartConfig (k3s does
+  nothing if it is unchanged) and reports the Job's result.
 - **TLS**: the certificate. `./arcuscmd.sh status` shows it; a staging
   certificate on a production cluster needs `./arcuscmd.sh useprodcert`;
   an expired one, [Certificate Expiring Soon](cert-expiring-soon.md).
