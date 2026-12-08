@@ -27,6 +27,10 @@ function validate_manifests() {
   fi
 
   echo ""
+  echo "=== Traefik ==="
+  _validate_traefik_config || errors=$((errors + 1))
+
+  echo ""
   echo "=== Kubernetes Schema ==="
   if command -v kubeconform &>/dev/null; then
     # Validate against the Kubernetes version k3s installs (v1.36.5+k3s1 -> 1.36.5)
@@ -73,6 +77,42 @@ function validate_manifests() {
     echo "$errors check(s) failed."
     return 1
   fi
+}
+
+# install traefik applies config/traefik-config.yaml, or with proxy-real-ip set
+# config/templates/traefik-proxy.yaml, so the two must agree apart from
+# proxyProtocol. Their valuesContent is YAML in a string, which the syntax
+# check above doesn't parse. An entry point middleware that doesn't exist
+# breaks every router on that entry point, so each @kubernetescrd one must be
+# created by the chart's extraObjects.
+function _validate_traefik_config() {
+  local output
+  if output=$(python3 - "$ROOT/config/traefik-config.yaml" "$ROOT/config/templates/traefik-proxy.yaml" 2>&1 <<'PY'
+import sys, yaml
+plain, proxy = (yaml.safe_load(yaml.safe_load(open(f))["spec"]["valuesContent"]) for f in sys.argv[1:3])
+problems = []
+for name, port in (proxy.get("ports") or {}).items():
+    if (port or {}).pop("proxyProtocol", None) != {"trustedIPs": ["PLACEHOLDER_PROXY_IP"]}:
+        problems.append(f"traefik-proxy.yaml: ports.{name}.proxyProtocol.trustedIPs isn't [PLACEHOLDER_PROXY_IP]")
+if plain != proxy:
+    problems.append("traefik-config.yaml and templates/traefik-proxy.yaml differ in more than proxyProtocol")
+created = {f"{o['metadata']['namespace']}-{o['metadata']['name']}@kubernetescrd"
+           for o in plain.get("extraObjects") or [] if o.get("kind") == "Middleware"}
+for name, port in (plain.get("ports") or {}).items():
+    for mw in ((port or {}).get("http") or {}).get("middlewares") or []:
+        if mw.endswith("@kubernetescrd") and mw not in created:
+            problems.append(f"ports.{name}.http.middlewares: {mw} isn't a Middleware in extraObjects")
+print("\n".join(problems))
+sys.exit(1 if problems else 0)
+PY
+  ); then
+    echo "  OK:   the two Traefik configs agree apart from proxyProtocol, and their entry point middlewares exist"
+    return 0
+  fi
+  echo "  FAIL: Traefik config"
+  local line
+  while IFS= read -r line; do echo "        $line"; done <<< "$output"
+  return 1
 }
 
 # apply and deploy run the Jobs labelled arcus.io/role=schema-migration

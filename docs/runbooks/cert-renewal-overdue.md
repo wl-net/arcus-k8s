@@ -28,6 +28,10 @@ The Challenge is usually where it stops. Its description says why.
   datacenter right now (drained), the challenge lands there and fails; it
   succeeds once traffic is back, or switch to the DNS solver.
   `./arcuscmd.sh check` and `./arcuscmd.sh info` show what is reachable.
+  Traefik redirects the rest of port 80 to HTTPS but not that path, so
+  `curl -s -o /dev/null -w '%{http_code}\n' http://<name>/.well-known/acme-challenge/x`
+  answering 301 means Traefik has lost `allowACMEByPass`;
+  `./arcuscmd.sh install traefik` puts it back.
 - **DNS-01 challenge failing** (`cert-solver` is `dns`): the Route 53
   credentials in `secret/` or the hosted zone ID in `.config/` are wrong.
   `./arcuscmd.sh certlogs` has the AWS error.

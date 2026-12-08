@@ -11,14 +11,44 @@ spec:
     service:
       spec:
         externalTrafficPolicy: Local
+    # Keep ports, extraObjects and the comments in step with
+    # config/traefik-config.yaml, which is this without proxyProtocol
     ports:
       web:
         exposedPort: 80
         proxyProtocol:
           trustedIPs:
             - "PLACEHOLDER_PROXY_IP"
+        # Plain HTTP answers every request with a permanent redirect to the
+        # same URL on https (301 for GET, 308 for other methods, which keeps
+        # the method and body). allowACMEByPass leaves /.well-known/acme-challenge/
+        # out of the redirect, so cert-manager's HTTP-01 solver Ingress still
+        # answers Let's Encrypt on port 80.
+        allowACMEByPass: true
+        http:
+          redirections:
+            entryPoint:
+              to: websecure
+              scheme: https
+              permanent: true
       websecure:
         exposedPort: 443
         proxyProtocol:
           trustedIPs:
             - "PLACEHOLDER_PROXY_IP"
+        # Every router on 443 runs the hsts Middleware below
+        http:
+          middlewares:
+            - kube-system-hsts@kubernetescrd
+    extraObjects:
+      # Strict-Transport-Security on every HTTPS response. Traefik replaces a
+      # backend's own header (ui-server's nginx sends a year for the apex).
+      # Five minutes to start; no includeSubDomains or preload.
+      - apiVersion: traefik.io/v1alpha1
+        kind: Middleware
+        metadata:
+          name: hsts
+          namespace: kube-system
+        spec:
+          headers:
+            stsSeconds: 300
