@@ -289,8 +289,12 @@ function info() {
   echo "${ARCUS_DOMAIN_NAME}:443          -> $IPADDRESS:443"
   echo "client.${ARCUS_DOMAIN_NAME}:443   -> $IPADDRESS:443"
   echo "static.${ARCUS_DOMAIN_NAME}:443   -> $IPADDRESS:443"
-  echo "ipcd.${ARCUS_DOMAIN_NAME}:443     -> $IPADDRESS:443"
+  echo "api.${ARCUS_DOMAIN_NAME}:443      -> $IPADDRESS:443"
   echo "admin.${ARCUS_DOMAIN_NAME}:443    -> $IPADDRESS:443"
+  # apply gives an admin domain outside ui-service-ingress its own Ingress
+  if [[ -n "${ARCUS_ADMIN_DOMAIN-}" && "$ARCUS_ADMIN_DOMAIN" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
+    printf '%-*s -> %s\n' "$(( ${#ARCUS_DOMAIN_NAME} + 13 ))" "${ARCUS_ADMIN_DOMAIN}:443" "$IPADDRESS:443"
+  fi
   echo "hub.${ARCUS_DOMAIN_NAME}:8082     -> $HUB_IPADDRESS:8082"
 }
 

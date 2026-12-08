@@ -74,20 +74,17 @@ dev.arcus.wl-net.net:80           -> 172.16.6.4:80
 dev.arcus.wl-net.net:443          -> 172.16.6.4:443
 client.dev.arcus.wl-net.net:443   -> 172.16.6.4:443
 static.dev.arcus.wl-net.net:443   -> 172.16.6.4:443
-ipcd.dev.arcus.wl-net.net:443     -> 172.16.6.4:443
+api.dev.arcus.wl-net.net:443      -> 172.16.6.4:443
 admin.dev.arcus.wl-net.net:443    -> 172.16.6.4:443
 hub.dev.arcus.wl-net.net:8082     -> 172.16.6.2:8082
 ```
 
-Alternatively: 
+Alternatively, ask kubectl. Only two Services have an address outside the cluster, both LoadBalancers: hub-bridge's, which hubs connect to directly, and Traefik's, which serves everything else. The rest are ClusterIP, reachable from inside the cluster only.
 
 ```
-$ kubectl get service
-NAME                    TYPE           CLUSTER-IP       EXTERNAL-IP   PORT(S)                                                                      AGE
-client-bridge-service   NodePort       10.152.183.68    <none>        80:31803/TCP                                                                 27h
-hub-bridge-service      LoadBalancer   10.152.183.14    172.16.6.2    8082:31804/TCP                                                               6h1m
-kubernetes              ClusterIP      10.152.183.1     <none>        443/TCP                                                                      27h
-ui-server-service       NodePort       10.152.183.88    <none>        80:30787/TCP                                                                 27h
+$ kubectl get service hub-bridge-service
+NAME                 TYPE           CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE
+hub-bridge-service   LoadBalancer   10.43.241.17   172.16.6.2    8082:31804/TCP   27h
 ```
 
 This shows that 172.16.6.2 is the IP address of our hub-bridge service (listening on port 8082).
