@@ -13,6 +13,7 @@ script/
   funcs.sh                   # Sources the function modules below
   install.sh config.sh deploy.sh status.sh update.sh backup.sh
   route53.sh validate.sh grafana.sh node.sh notify.sh security.sh  # One module per command area
+  kubectl-diff.sh            # apply's KUBECTL_EXTERNAL_DIFF: masks the last-applied annotation (Secret data)
 config/
   kustomization.yaml         # Root Kustomize manifest (image tags live here)
   configmaps/arcus-config.yaml # Global app config (domains, URLs, feature flags)
@@ -33,7 +34,8 @@ overlays/
   local-production/          # Base overlay for single-node dev deployments
   local-production-cluster/  # Cluster-specific overrides
 docs/runbooks/               # One runbook per alert rule, named by uid (README.md has the index)
-.github/workflows/ci.yml    # GitHub Actions CI (shellcheck + kustomize validation)
+tests/                       # test-*.sh, run by CI: kubectl-diff.sh's masking
+.github/workflows/ci.yml    # GitHub Actions CI (shellcheck, tests, kustomize validation)
 ```
 
 Secrets are written to `secret/` and local overlay state to `overlays/<overlay>-local/` — both are git-ignored.
@@ -124,6 +126,7 @@ Secrets are written to `secret/` and local overlay state to `overlays/<overlay>-
 - APNS's certificate (`secret/apns.pfx`) comes from Apple, not `configure`. notification-services mounts it as optional, since push is off by default (`NOTIFICATIONSERVICE_SENDER_APNS: noop`).
 - Mailgun reads `email.provider.apikey` and `email.provider.domain`. Email is off until `NOTIFICATIONSERVICE_SENDER_EMAIL` is `mailgun` in the `-local` `arcus-config-tunable.yaml` (the committed overlays set `noop`).
 - Never commit the `secret/` directory.
+- `apply` prints `kubectl diff` of the build before applying it. kubectl masks a Secret's `data` there, but not its `kubectl.kubernetes.io/last-applied-configuration` annotation, which repeats the whole Secret as JSON, data included, and which the diff prints whenever a change is near it (a label added to the generated `grafana-notifications` Secret, say). So the diff runs with `KUBECTL_EXTERNAL_DIFF=script/kubectl-diff.sh`, which replaces that annotation's value with `'***'` in every object on both sides and then runs `diff -u -N`, keeping diff's exit status (0 same, 1 different, 2 trouble), which `apply` relies on. Keep any new `kubectl diff` of Secrets on it. The other places that put a Secret in the cluster (`shared`, `route53-credentials`, `truststore`, `hub-keystore`) pipe `kubectl create --dry-run=client -o yaml` into `kubectl apply`, which prints only names.
 - Run `./arcuscmd.sh verifyconfig` to check the secrets. It reports a missing key as an error, and an empty placeholder or the `12345` default as a warning. The Mailgun keys are errors when empty while `NOTIFICATIONSERVICE_SENDER_EMAIL` is `mailgun`, and so is a missing `apns.pfx` while `NOTIFICATIONSERVICE_SENDER_APNS` isn't `noop`. `NOTIFICATIONSERVICE_SENDER_EMAIL` itself is an error unless it is `mailgun` or `noop`: notification-services' Deployment requires it, and the service refuses to start on any other value.
 
 ### Adding a new microservice
@@ -219,7 +222,8 @@ Cassandra is the only stateful component that needs backup. It runs outside the 
 ## CI
 
 GitHub Actions runs on push and PRs to master:
-- **shellcheck** — lints `arcuscmd.sh` and `script/*.sh` with a pinned shellcheck (0.11.0) at the default `style` severity; run `shellcheck -x arcuscmd.sh script/*.sh` locally
+- **shellcheck** — lints `arcuscmd.sh`, `script/*.sh` and `tests/*.sh` with a pinned shellcheck (0.11.0) at the default `style` severity; run `shellcheck -x arcuscmd.sh script/*.sh tests/*.sh` locally
+- **tests** — `tests/test-*.sh`, each runnable on its own with bash: `script/kubectl-diff.sh`'s masking
 - **cli** — smoke tests: `help` works without kubectl, kubectl-dependent commands fail early without it, the root guard, and unknown subcommands exit non-zero
 - **manifests** — `./arcuscmd.sh validate`: YAML syntax for `config/` and `overlays/`, `config/` kustomize build, that the two Traefik configs set `failurePolicy: retry`, agree apart from `proxyProtocol`, define the middlewares their entry points use (a file provider one only as `headers` with a positive `stsSeconds`) and redirect only with `allowACMEByPass`, kubeconform schemas for the Kubernetes version in `K3S_VERSION`, that every Job in `config/` is a labelled schema job and modelmanager is at the services' release, that every key of the `shared` Secret a manifest requires is one `configure` creates, and the monitoring configs checked by their own programs in Docker (promtool, blackbox `--config.check`, `envoy --mode validate` for the egress proxy, Loki `-verify-config`, `alloy validate`, and a Grafana started against the provisioning files that must load every alert rule and the generated contact points). The overlays aren't built, since they need files `apply` generates.
 

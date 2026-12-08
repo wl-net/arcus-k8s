@@ -18,7 +18,24 @@ jobs:
             | sudo tar xJ -C /usr/local/bin --strip-components=1 shellcheck-v0.11.0/shellcheck
           shellcheck --version
       - name: Run shellcheck
-        run: shellcheck -x arcuscmd.sh script/*.sh
+        run: shellcheck -x arcuscmd.sh script/*.sh tests/*.sh
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check what the tests need
+        # kubectl (offline, no cluster), python3 with PyYAML, and flock for apply's lock
+        run: |
+          kubectl version --client
+          python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+          flock --version
+      - name: Run the tests
+        run: |
+          for t in tests/test-*.sh; do
+            echo "=== $t"
+            bash "$t"
+          done
 
   cli:
     runs-on: ubuntu-latest

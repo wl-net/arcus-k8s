@@ -1114,8 +1114,12 @@ function apply() {
 
   # Show what would change before applying, leaving out the schema jobs, which
   # were just run. kubectl diff exits 0 = no diff, 1 = has diff, >1 = error.
+  # script/kubectl-diff.sh blanks the last-applied annotation, which holds a
+  # Secret's data where kubectl's own masking doesn't reach. The path is relative,
+  # like apply's others, since kubectl splits KUBECTL_EXTERNAL_DIFF at spaces.
   local diff_exit=0
-  $KUBECTL diff -k "overlays/${ARCUS_OVERLAY_NAME}-local" -l 'arcus.io/role!=schema-migration' 2>/dev/null || diff_exit=$?
+  KUBECTL_EXTERNAL_DIFF=script/kubectl-diff.sh \
+    $KUBECTL diff -k "overlays/${ARCUS_OVERLAY_NAME}-local" -l 'arcus.io/role!=schema-migration' 2>/dev/null || diff_exit=$?
   if [[ $diff_exit -eq 0 ]]; then
     echo "No changes to apply."
   else
