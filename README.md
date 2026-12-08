@@ -265,7 +265,7 @@ You can also write the files directly:
 | `lockdown` | Written by `security lockdown` | `yes` while this datacenter refuses risky client operations; removed by `security unlock` |
 | `image-version/<service>` | Written by `deploy --version` | Image tag a service was moved to ahead of `config/kustomization.yaml`; removed by `apply` once the configured tag catches up |
 
-You can also adjust the configuration in overlays/local-production-local/, however your changes will be lost if you run `./arcuscmd.sh apply`.
+This node's own Arcus settings go in `overlays/<overlay>-local/arcus-config-tunable.yaml` and `cluster-config-tunable.yaml`, which start as copies of the committed overlay's and which `apply` keeps. Everything else `apply` deploys from `overlays/<overlay>-local/` it writes again on every run (from the committed overlay, `config/`, `.config/` and, for the lockdown patch, the live bridges), so edits there are lost. `apply` changes the cluster tunable in one way only: it writes `.config/cassandra-dc`, `cassandra-history-dc` and `kafka-client-rack` into it when they are set.
 
 ## Starting over
 
