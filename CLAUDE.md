@@ -9,7 +9,7 @@
 ```
 arcuscmd.sh                  # Main CLI — entry point for all operations
 script/
-  common.sh                  # Shared utilities (retry, prompts, APPS list, .config loading)
+  common.sh                  # Shared utilities (prompts, APPS list, .config loading)
   funcs.sh                   # Sources the function modules below
   install.sh config.sh deploy.sh status.sh update.sh backup.sh
   route53.sh validate.sh grafana.sh node.sh notify.sh security.sh  # One module per command area

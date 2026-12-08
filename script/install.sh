@@ -86,10 +86,6 @@ function _wait_for_k3s() {
   done
 }
 
-function setup_helm() {
-  curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | sudo bash
-}
-
 function setup_shell() {
   local shell_name rcfile
   shell_name=$(basename "$SHELL")

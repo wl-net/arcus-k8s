@@ -142,7 +142,6 @@ setup)
     setup_k3s
     # setup doesn't notify, so this replaces _notify_on_exit, which would do nothing
     trap _setup_failed_hint EXIT
-    setup_helm
     install
     apply
     info
