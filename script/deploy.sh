@@ -748,6 +748,165 @@ function _require_installed() {
   fi
 }
 
+# Kustomize's generators name what they make <generator>-<hash of its content>,
+# so every apply that changes a generated ConfigMap or Secret creates a new one and
+# leaves the last behind. config/kustomization.yaml and the overlays give what
+# their generators make this label, which is how prune_generated tells which names
+# in the build are generators. Labels aren't part of the hash, so it renamed
+# nothing and restarted nothing.
+GENERATED_LABEL='arcus.io/generated-by'
+
+# Delete the ConfigMaps and Secrets that earlier builds of the kustomization in
+# directory $1 generated and nothing uses any more, printing each one. With
+# --dry-run first, print what it would delete and why it keeps the rest instead.
+# One is deleted when all of these hold:
+#   - its name is <generator>-<hash>, where <generator> is the name of a labelled
+#     ConfigMap or Secret (of the same kind) in the build without its -<hash>, and
+#     the hash has kustomize's form (10 of 2456789bcdfghkmt)
+#   - it is in the namespace that object goes to, and isn't in the build itself
+#   - the build's own object for that generator is in the cluster
+#   - it has no owner, kubectl apply created it, nothing marks it as managed by
+#     Helm or anything else, and it has the same type as the build's object
+#   - no Pod, ReplicaSet (old ones included: they are the Deployments' rollout
+#     history), ReplicationController, Deployment, StatefulSet, DaemonSet,
+#     ControllerRevision (StatefulSet and DaemonSet history), Job or CronJob in
+#     its namespace mentions its name anywhere, which covers volumes, projected
+#     sources, envFrom, env valueFrom and imagePullSecrets
+# If the build, or anything it lists, fails, it deletes nothing and says so. It
+# always returns 0. Secrets are listed by metadata only.
+function prune_generated() {
+  local dry_run=""
+  if [[ "${1:-}" == "--dry-run" ]]; then
+    dry_run=yes
+    shift
+  fi
+  local dir=${1:-} build namespace objects workloads selection
+  local nothing="Not deleting unused generated ConfigMaps and Secrets:"
+  if [[ -z "$dir" ]]; then
+    echo "Usage: prune_generated [--dry-run] <kustomization directory>"
+    return 0
+  fi
+  if ! build=$($KUBECTL kustomize "$dir"); then
+    echo "$nothing ${dir} doesn't build."
+    return 0
+  fi
+  # Where kubectl apply put the objects that don't name a namespace
+  if ! namespace=$($KUBECTL config view --minify -o jsonpath='{..namespace}'); then
+    echo "$nothing couldn't read kubectl's namespace."
+    return 0
+  fi
+  # Metadata only: a Secret's last-applied-configuration annotation holds its data,
+  # so the template asks whether it is there and never prints it
+  if ! objects=$($KUBECTL get configmaps,secrets --all-namespaces -o go-template='{{range .items}}
+{{- .kind}}{{"\t"}}{{.metadata.namespace}}{{"\t"}}{{.metadata.name}}{{"\t"}}{{with .type}}{{.}}{{end}}{{"\t"}}
+{{- with .metadata.ownerReferences}}owned{{end}}{{"\t"}}
+{{- with .metadata.annotations}}{{with index . "kubectl.kubernetes.io/last-applied-configuration"}}applied{{end}}{{end}}{{"\t"}}
+{{- with .metadata.labels}}{{with index . "app.kubernetes.io/managed-by"}}{{.}}{{end}}{{end}}{{"\t"}}
+{{- with .metadata.annotations}}{{with index . "meta.helm.sh/release-name"}}Helm{{end}}{{end}}{{"\n"}}
+{{- end}}'); then
+    echo "$nothing couldn't list ConfigMaps and Secrets."
+    return 0
+  fi
+  if ! workloads=$($KUBECTL get pods,replicasets,replicationcontrollers,deployments,statefulsets,daemonsets,controllerrevisions,jobs,cronjobs \
+      --all-namespaces -o json); then
+    echo "$nothing couldn't list what might use them."
+    return 0
+  fi
+  if ! selection=$(python3 - <(printf '%s\n' "$build") <(printf '%s\n' "$objects") <(printf '%s\n' "$workloads") \
+      "${namespace:-default}" "$GENERATED_LABEL" 2>&1 <<'PY'
+import json, re, sys
+from collections import defaultdict
+import yaml
+build_file, objects_file, workloads_file, default_ns, label = sys.argv[1:]
+# kustomize's suffix: the first 10 hex digits of a SHA-256, with 0, 1, 3, a and e
+# turned into g, h, k, m and t
+hashed = re.compile(r"(.+)-[2456789bcdfghkmt]{10}")
+built, generators = set(), {}
+with open(build_file) as f:
+    for doc in yaml.load_all(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+        if not isinstance(doc, dict) or doc.get("kind") not in ("ConfigMap", "Secret"):
+            continue
+        meta = doc["metadata"]
+        key = (doc["kind"], meta.get("namespace") or default_ns)
+        built.add(key + (meta["name"],))
+        m = hashed.fullmatch(meta["name"])
+        if m and label in (meta.get("labels") or {}):
+            generators[key + (m.group(1),)] = (meta["name"], doc.get("type", ""))
+existing = {}
+with open(objects_file) as f:
+    for line in f.read().splitlines():
+        if not line:
+            continue
+        fields = line.split("\t")
+        if len(fields) != 8:
+            sys.exit("the ConfigMap and Secret list isn't in the expected form")
+        existing[tuple(fields[:3])] = fields[3:]
+with open(workloads_file) as f:
+    workloads = json.load(f)["items"]
+users = defaultdict(list)
+for w in workloads:
+    meta = w["metadata"]
+    users[meta.get("namespace", "")].append((f"{w['kind'].lower()}/{meta['name']}", json.dumps(w)))
+for (kind, ns, name), (typ, owned, applied, managed, helm) in sorted(existing.items()):
+    m = hashed.fullmatch(name)
+    gen = generators.get((kind, ns, m.group(1))) if m else None
+    if not gen or (kind, ns, name) in built:
+        continue
+    current, gen_type = gen
+    if (kind, ns, current) not in existing:
+        why = f"the build's {current} isn't in the cluster"
+    elif owned:
+        why = "it has an owner"
+    elif applied != "applied":
+        why = "kubectl apply didn't create it"
+    elif managed or helm:
+        why = f"it is managed by {managed or helm}"
+    elif typ != gen_type:
+        why = f"its type is {typ or 'none'}, the build's is {gen_type or 'none'}"
+    else:
+        using = [obj for obj, text in users[ns] if name in text]
+        why = ""
+        if using:
+            why = "in use by " + ", ".join(using[:3]) + (f" and {len(using) - 3} more" if len(using) > 3 else "")
+    print("\t".join(("keep", kind, ns, name, why) if why else ("delete", kind, ns, name)))
+PY
+  ); then
+    echo "$nothing couldn't work out which are unused (${selection##*$'\n'})."
+    return 0
+  fi
+
+  local action kind ns name why deleted=0 failed=0 kept=0
+  while IFS=$'\t' read -r action kind ns name why; do
+    if [[ "$action" == keep ]]; then
+      kept=$((kept + 1))
+      if [[ -n "$dry_run" ]]; then
+        echo "Keeping ${kind,,} ${ns}/${name}: ${why}"
+      fi
+    elif [[ "$action" == delete && -n "$dry_run" ]]; then
+      echo "Would delete ${kind,,} ${ns}/${name}"
+      deleted=$((deleted + 1))
+    elif [[ "$action" == delete ]]; then
+      if $KUBECTL delete "${kind,,}" "$name" -n "$ns" > /dev/null; then
+        echo "Deleted unused generated ${kind,,} ${ns}/${name}"
+        deleted=$((deleted + 1))
+      else
+        echo "Could not delete ${kind,,} ${ns}/${name}; the next apply tries again."
+        failed=$((failed + 1))
+      fi
+    fi
+  done <<< "$selection"
+  if [[ -n "$dry_run" ]]; then
+    echo "${deleted} would be deleted, ${kept} kept."
+  elif ((deleted + failed > 0)); then
+    local summary="Deleted ${deleted} unused generated ConfigMaps and Secrets"
+    if ((failed > 0)); then
+      summary+="; ${failed} could not be deleted"
+    fi
+    echo "${summary}."
+  fi
+  return 0
+}
+
 function apply() {
   # Apply the configuration
   load
@@ -968,6 +1127,12 @@ function apply() {
 
   mkdir -p "$ROOT/.cache"
   git -C "$ROOT" rev-parse HEAD > "$ROOT/.cache/last-applied-rev"
+
+  # Last, once everything else has worked. What this build made is never deleted,
+  # and the revisions it replaced keep their ReplicaSets and ControllerRevisions
+  # as rollout history, so what the old pods use stays even though apply doesn't
+  # wait for rollouts. It only reports; a failure here doesn't fail apply.
+  prune_generated "overlays/${ARCUS_OVERLAY_NAME}-local" || true
 
   _warn_no_load_balancer
   local warning

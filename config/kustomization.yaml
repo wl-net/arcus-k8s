@@ -71,6 +71,11 @@ configMapGenerator:
 - name: alloy-config
   files:
   - logging/config.alloy
+# apply deletes what earlier applies generated and nothing uses any more; the label
+# is how it knows these names are generators (labels aren't part of the hash)
+generatorOptions:
+  labels:
+    arcus.io/generated-by: kustomize
 
 images:
 - name: ghcr.io/wl-net/arcusplatform/arcus-api-bridge

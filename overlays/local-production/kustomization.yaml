@@ -19,6 +19,10 @@ secretGenerator:
 - name: grafana-notifications
   files:
   - notifications.yaml=grafana-notifications.yaml
+# Labels what this overlay's generators make, as config/ does, for apply's cleanup
+generatorOptions:
+  labels:
+    arcus.io/generated-by: kustomize
 patches:
 - path: cert-provider.yaml
 - path: shared-config.yaml
