@@ -7,12 +7,10 @@ updates:
       - "/config/monitoring"
       - "/config/cronjob"
       - "/config/egress"
-      - "/overlays/local-production"
-      - "/overlays/local-production-cluster"
     schedule:
       interval: "weekly"
     groups:
-      # Grafana is pinned in the base and both overlays; bump all copies in one PR
+      # One PR per image, covering every directory above that pins it
       images:
         patterns: ["*"]
         group-by: dependency-name
