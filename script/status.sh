@@ -277,13 +277,24 @@ function _infra_version_check() {
   fi
 }
 
+# The external address of the LoadBalancer Service that kubectl get service
+# arguments $@ name: its IP, else its host name (some cloud load balancers have
+# only that). Nothing when it has neither yet or the Service is missing.
+function _lb_address() {
+  local out ip='' host=''
+  out=$($KUBECTL get service "$@" \
+    -o jsonpath='{.status.loadBalancer.ingress[0].ip}{"\n"}{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null) || return 0
+  { read -r ip; read -r host; } <<< "$out" || true
+  echo "${ip:-$host}"
+}
+
 function info() {
   load
-  local ip hub_ip lb='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}'
+  local ip hub_ip
   # Empty when the Service is missing or has no address yet. That is reported
   # below rather than ending info (and setup, which runs it last) with an error.
-  ip=$($KUBECTL get service -n kube-system traefik -o jsonpath="$lb" 2>/dev/null) || ip=''
-  hub_ip=$($KUBECTL get service hub-bridge-service -o jsonpath="$lb" 2>/dev/null) || hub_ip=''
+  ip=$(_lb_address -n kube-system traefik)
+  hub_ip=$(_lb_address hub-bridge-service)
   local web=${ip:-<no address>} hub=${hub_ip:-<no address>}
 
   echo "DNS -> IP/Port Mappings: "
