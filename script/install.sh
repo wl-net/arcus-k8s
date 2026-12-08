@@ -229,13 +229,75 @@ function install_traefik() {
   # Traefik is bundled with k3s. We configure it via a HelmChartConfig in
   # kube-system; k3s's helm controller reconciles the chart. Requires k3s to
   # be installed WITHOUT --disable=traefik.
+  local file=config/traefik-config.yaml old_job since out
   if [[ -n "${ARCUS_PROXY_REAL_IP-}" ]]; then
     mkdir -p "overlays/${ARCUS_OVERLAY_NAME}-local"
-    cp config/templates/traefik-proxy.yaml "overlays/${ARCUS_OVERLAY_NAME}-local/traefik-config.yaml"
-    sed -i "s!PLACEHOLDER_PROXY_IP!${ARCUS_PROXY_REAL_IP}!" "overlays/${ARCUS_OVERLAY_NAME}-local/traefik-config.yaml"
-    $KUBECTL apply -f "overlays/${ARCUS_OVERLAY_NAME}-local/traefik-config.yaml"
-  else
-    $KUBECTL apply -f config/traefik-config.yaml
+    file="overlays/${ARCUS_OVERLAY_NAME}-local/traefik-config.yaml"
+    cp config/templates/traefik-proxy.yaml "$file"
+    sed -i "s!PLACEHOLDER_PROXY_IP!${ARCUS_PROXY_REAL_IP}!" "$file"
+  fi
+  # A changed HelmChartConfig makes the helm controller replace the
+  # helm-install-traefik Job, which runs helm upgrade. Under failurePolicy
+  # retry a failed upgrade only runs again, quietly, so wait for the new Job
+  # and then read the Traefik that came of it.
+  old_job=$($KUBECTL get job -n kube-system helm-install-traefik -o jsonpath='{.metadata.uid}' 2>/dev/null) || true
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  out=$($KUBECTL apply -f "$file") || return 1
+  echo "$out"
+  if [[ "$out" == *" unchanged" ]]; then
+    return 0
+  fi
+  _wait_for_traefik_chart "$old_job" || return 1
+  _wait_for_rollout kube-system deployment/traefik || return 1
+  _check_traefik_log "$since"
+}
+
+# Wait for the helm-install-traefik Job that replaces the one with UID $1 (empty
+# if there was none) to complete. If it doesn't within 5 minutes, print the log
+# of its latest attempt; the helm controller keeps retrying it.
+function _wait_for_traefik_chart() {
+  local old=$1 uid deadline=$((SECONDS + 120)) pod
+  echo "Waiting for k3s to upgrade Traefik's chart..."
+  until uid=$($KUBECTL get job -n kube-system helm-install-traefik -o jsonpath='{.metadata.uid}' 2>/dev/null) \
+      && [[ -n "$uid" && "$uid" != "$old" ]]; do
+    if ((SECONDS >= deadline)); then
+      echo "k3s hasn't started a new helm-install-traefik Job after 2 minutes. Check: kubectl get helmchart,job -n kube-system"
+      return 1
+    fi
+    sleep 2
+  done
+  if $KUBECTL wait -n kube-system --for=condition=complete job/helm-install-traefik --timeout=300s > /dev/null 2>&1; then
+    return 0
+  fi
+  echo "helm-install-traefik hasn't succeeded after 5 minutes, and k3s keeps retrying it. Its latest attempt's log:"
+  pod=$($KUBECTL get pods -n kube-system -l batch.kubernetes.io/job-name=helm-install-traefik \
+    --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null) || true
+  if [[ -n "$pod" ]]; then
+    $KUBECTL logs -n kube-system "$pod" --tail=40 2>&1 | sed 's/^/  /'
+  fi
+  return 1
+}
+
+# Traefik turns Ready even when its configuration doesn't build: it logs the
+# error and carries on without what it couldn't build, and without the hsts
+# middleware every router on 443 answers 404. Report those errors from the
+# newest Traefik pod's log since $1 (RFC 3339).
+function _check_traefik_log() {
+  local since=$1 pod errors line
+  # It builds its configuration a few seconds after it starts
+  sleep 10
+  pod=$($KUBECTL get pods -n kube-system -l app.kubernetes.io/name=traefik \
+    --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null) || true
+  if [[ -z "$pod" ]]; then
+    echo "Couldn't find a Traefik pod to check. Check: kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik"
+    return 1
+  fi
+  errors=$($KUBECTL logs -n kube-system "$pod" --since-time="$since" 2>&1 \
+    | grep -E 'building configuration|middleware .* does not exist' | tail -n 10) || true
+  if [[ -n "$errors" ]]; then
+    echo "Traefik ($pod) couldn't build part of its configuration:"
+    while IFS= read -r line; do echo "  $line"; done <<< "$errors"
+    return 1
   fi
 }
 

@@ -43,9 +43,14 @@ spec:
         http:
           middlewares:
             - hsts@file
-    # The file provider's content goes into a ConfigMap mounted in Traefik's
-    # pod, so the middleware every router on 443 depends on can't go missing
-    # while Traefik runs, the way a Middleware object could be deleted.
+    # The file provider's content goes into the traefik-file-provider
+    # ConfigMap mounted in Traefik's pod, so the middleware every router on 443
+    # depends on can't be deleted from under it the way a Middleware object
+    # can. To change it, edit both files and run ./arcuscmd.sh install traefik;
+    # the running Traefik reloads the ConfigMap without restarting. It ignores
+    # content it can't build and keeps what it had, but a restarted pod would
+    # start without the middleware and every router on 443 would answer 404,
+    # so validate checks the middleware's body.
     providers:
       file:
         enabled: true

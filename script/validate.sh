@@ -84,16 +84,46 @@ function validate_manifests() {
 # proxyProtocol, which only the template has, on web and websecure. Their
 # valuesContent is YAML in a string, which the syntax check above doesn't
 # parse. Left unset, failurePolicy is reinstall, which uninstalls Traefik when
-# an upgrade fails. An entry point middleware that doesn't exist breaks every
-# router on that entry point, so each must be defined in the same file: name@file
-# in providers.file.content, or <namespace>-<name>@kubernetescrd as a Middleware
-# in extraObjects. A redirect without allowACMEByPass would also redirect
+# an upgrade fails; abort ignores a fixed file until the release is repaired by
+# hand, so only retry passes. An entry point middleware that doesn't exist
+# breaks every router on that entry point, so each must be defined in the same
+# file: name@file in providers.file.content, or <namespace>-<name>@kubernetescrd
+# as a Middleware in extraObjects. Nothing checks the file provider's content
+# before Traefik starts, which drops a middleware it can't build and still turns
+# Ready, so each one there must be a headers middleware setting only a positive
+# integer stsSeconds. A redirect without allowACMEByPass would also redirect
 # Let's Encrypt's HTTP-01 challenge.
 function _validate_traefik_config() {
   local output
   if output=$(python3 - "$ROOT/config/traefik-config.yaml" "$ROOT/config/templates/traefik-proxy.yaml" 2>&1 <<'PY'
-import sys, yaml
+import sys
+try:
+    import yaml
+except ImportError:
+    print("python3 can't import yaml (install PyYAML)")
+    sys.exit(1)
 problems = []
+
+def file_middlewares(label, content):
+    """Names of the middlewares in providers.file.content, reporting any validate can't vouch for."""
+    where = f"{label}: providers.file.content"
+    http = content.get("http") if isinstance(content, dict) else None
+    if not isinstance(http, dict) or set(content) != {"http"} or set(http) != {"middlewares"} \
+            or not isinstance(http["middlewares"], dict):
+        problems.append(f"{where} must hold only http.middlewares, a mapping (validate checks nothing else)")
+        return set()
+    for name, mw in http["middlewares"].items():
+        at = f"{where}.http.middlewares.{name}"
+        if not isinstance(mw, dict) or len(mw) != 1:
+            problems.append(f"{at} must be a mapping with exactly one middleware type")
+        elif "headers" not in mw:
+            problems.append(f"{at}: validate only checks headers middlewares, not {next(iter(mw))}")
+        elif not isinstance(mw["headers"], dict) or set(mw["headers"]) != {"stsSeconds"}:
+            problems.append(f"{at}.headers must set stsSeconds and nothing else (validate checks no other key)")
+        elif type(mw["headers"]["stsSeconds"]) is not int or mw["headers"]["stsSeconds"] <= 0:
+            problems.append(f"{at}.headers.stsSeconds must be a positive integer, not {mw['headers']['stsSeconds']!r}")
+    return {f"{name}@file" for name in http["middlewares"]}
+
 def check(label, path, proxy):
     try:
         spec = (yaml.safe_load(open(path)) or {}).get("spec") or {}
@@ -104,7 +134,7 @@ def check(label, path, proxy):
     if not isinstance(values, dict):
         problems.append(f"{label}: spec.valuesContent isn't a YAML mapping")
         return None
-    if spec.get("failurePolicy") not in ("retry", "abort"):
+    if spec.get("failurePolicy") != "retry":
         problems.append(f"{label}: spec.failurePolicy is {spec.get('failurePolicy') or 'unset'}; set retry "
                         "(unset means reinstall, which uninstalls Traefik when an upgrade fails)")
     ports = values.get("ports") or {}
@@ -118,14 +148,16 @@ def check(label, path, proxy):
             problems.append(f"{label}: ports.{name}.proxyProtocol isn't trustedIPs: [PLACEHOLDER_PROXY_IP]")
         elif pp is not None and not proxy:
             problems.append(f"{label}: ports.{name} has proxyProtocol, which belongs in templates/traefik-proxy.yaml only")
-        if (port.get("http") or {}).get("redirections") and port.get("allowACMEByPass") is not True:
+        http = port.get("http") or {}
+        # the chart's default, redirections: {entryPoint: {}}, redirects nothing
+        redirect = (http.get("redirections") or {}).get("entryPoint")
+        if redirect and port.get("allowACMEByPass") is not True:
             problems.append(f"{label}: ports.{name} redirects without allowACMEByPass: true, "
                             "so Let's Encrypt's HTTP-01 challenge would be redirected too")
-    file_provider = (values.get("providers") or {}).get("file") or {}
     defined = set()
+    file_provider = (values.get("providers") or {}).get("file") or {}
     if file_provider.get("enabled"):
-        content = file_provider.get("content") or {}
-        defined |= {f"{n}@file" for n in (content.get("http") or {}).get("middlewares") or {}}
+        defined |= file_middlewares(label, file_provider.get("content"))
     for o in values.get("extraObjects") or []:
         if isinstance(o, dict) and o.get("kind") == "Middleware":
             meta = o.get("metadata") or {}
@@ -135,7 +167,11 @@ def check(label, path, proxy):
             else:
                 defined.add(f"{meta['namespace']}-{meta['name']}@kubernetescrd")
     for name, port in ports.items():
-        for mw in ((port.get("http") or {}).get("middlewares") or []) if isinstance(port, dict) else []:
+        mws = ((port.get("http") or {}).get("middlewares") or []) if isinstance(port, dict) else []
+        if not isinstance(mws, list):
+            problems.append(f"{label}: ports.{name}.http.middlewares must be a list, not {mws!r}")
+            continue
+        for mw in mws:
             if not isinstance(mw, str) or "@" not in mw:
                 problems.append(f"{label}: ports.{name}.http.middlewares: {mw!r} needs its provider (name@file)")
             elif mw not in defined:
@@ -143,18 +179,26 @@ def check(label, path, proxy):
                                 "(in providers.file.content for @file, as an extraObjects Middleware for @kubernetescrd)")
     spec.pop("valuesContent", None)
     return spec, values
-try:
-    plain = check("traefik-config.yaml", sys.argv[1], False)
-    proxy = check("templates/traefik-proxy.yaml", sys.argv[2], True)
-    if plain and proxy and plain != proxy:
-        problems.append("traefik-config.yaml and templates/traefik-proxy.yaml differ in more than proxyProtocol")
-except Exception as e:
-    problems.append(f"couldn't check: {type(e).__name__}: {e}")
+
+checked = []
+for label, path, proxy in (("traefik-config.yaml", sys.argv[1], False),
+                           ("templates/traefik-proxy.yaml", sys.argv[2], True)):
+    try:
+        checked.append(check(label, path, proxy))
+    except Exception as e:
+        problems.append(f"{label}: couldn't check: {type(e).__name__}: {e}")
+        checked.append(None)
+if all(checked):
+    (plain_spec, plain_values), (proxy_spec, proxy_values) = checked
+    for what, a, b in (("spec", plain_spec, proxy_spec), ("valuesContent (apart from proxyProtocol)", plain_values, proxy_values)):
+        keys = sorted(str(k) for k in set(a) | set(b) if a.get(k) != b.get(k))
+        if keys:
+            problems.append(f"traefik-config.yaml and templates/traefik-proxy.yaml differ in {what}: {', '.join(keys)}")
 print("\n".join(problems))
 sys.exit(1 if problems else 0)
 PY
   ); then
-    echo "  OK:   both Traefik configs set failurePolicy retry or abort, match apart from proxyProtocol, define each entry point middleware they use, and redirect only with allowACMEByPass"
+    echo "  OK:   both Traefik configs set failurePolicy retry, match apart from proxyProtocol, define each entry point middleware they use (file provider ones: headers with only a positive stsSeconds), and redirect only with allowACMEByPass"
     return 0
   fi
   echo "  FAIL: Traefik config"
