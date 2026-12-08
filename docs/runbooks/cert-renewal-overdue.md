@@ -24,14 +24,15 @@ The Challenge is usually where it stops. Its description says why.
 
 - **HTTP-01 challenge failing** (`cert-solver` is `http`): Let's Encrypt must
   reach `http://<name>/.well-known/acme-challenge/` on port 80 at this
-  cluster's public address. If the weighted Route 53 record points at another
-  datacenter right now (drained), the challenge lands there and fails; it
-  succeeds once traffic is back, or switch to the DNS solver.
-  `./arcuscmd.sh check` and `./arcuscmd.sh info` show what is reachable.
-  Traefik redirects the rest of port 80 to HTTPS but not that path, so
+  cluster's public address. Start from the reason in
+  `kubectl describe challenge -n <namespace>`. If the weighted Route 53 record
+  points at another datacenter right now (drained), the challenge lands there
+  and fails; it succeeds once traffic is back, or switch to the DNS solver.
+  `./arcuscmd.sh info` shows the addresses each name should forward to.
+  Traefik redirects the rest of port 80 to HTTPS but not that path, so if
   `curl -s -o /dev/null -w '%{http_code}\n' http://<name>/.well-known/acme-challenge/x`
-  answering 301 means Traefik has lost `allowACMEByPass`;
-  `./arcuscmd.sh install traefik` puts it back.
+  answers 301, Traefik isn't running the committed config;
+  `./arcuscmd.sh install traefik` applies it.
 - **DNS-01 challenge failing** (`cert-solver` is `dns`): the Route 53
   credentials in `secret/` or the hosted zone ID in `.config/` are wrong.
   `./arcuscmd.sh certlogs` has the AWS error.

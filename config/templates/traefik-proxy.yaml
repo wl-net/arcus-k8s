@@ -4,6 +4,10 @@ metadata:
   name: traefik
   namespace: kube-system
 spec:
+  # When a helm upgrade fails, upgrade again on the next attempt (and when this
+  # file changes). Left unset it would default to reinstall, which uninstalls
+  # Traefik first, so a release that won't install again leaves none at all.
+  failurePolicy: retry
   valuesContent: |-
     # Local keeps the client's source address. With Cluster, kube-proxy
     # rewrites every connection to come from the node (10.42.0.1), so
@@ -11,8 +15,7 @@ spec:
     service:
       spec:
         externalTrafficPolicy: Local
-    # Keep ports, extraObjects and the comments in step with
-    # config/traefik-config.yaml, which is this without proxyProtocol
+    # Keep everything but proxyProtocol in step with config/traefik-config.yaml
     ports:
       web:
         exposedPort: 80
@@ -36,19 +39,22 @@ spec:
         proxyProtocol:
           trustedIPs:
             - "PLACEHOLDER_PROXY_IP"
-        # Every router on 443 runs the hsts Middleware below
+        # Every router on 443 runs the hsts middleware below
         http:
           middlewares:
-            - kube-system-hsts@kubernetescrd
-    extraObjects:
-      # Strict-Transport-Security on every HTTPS response. Traefik replaces a
-      # backend's own header (ui-server's nginx sends a year for the apex).
-      # Five minutes to start; no includeSubDomains or preload.
-      - apiVersion: traefik.io/v1alpha1
-        kind: Middleware
-        metadata:
-          name: hsts
-          namespace: kube-system
-        spec:
-          headers:
-            stsSeconds: 300
+            - hsts@file
+    # The file provider's content goes into a ConfigMap mounted in Traefik's
+    # pod, so the middleware every router on 443 depends on can't go missing
+    # while Traefik runs, the way a Middleware object could be deleted.
+    providers:
+      file:
+        enabled: true
+        content:
+          http:
+            middlewares:
+              # Strict-Transport-Security on every HTTPS response, a year as
+              # ui-server's nginx already sent for the apex (Traefik replaces a
+              # backend's own header); no includeSubDomains or preload
+              hsts:
+                headers:
+                  stsSeconds: 31536000

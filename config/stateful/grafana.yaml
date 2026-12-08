@@ -22,9 +22,10 @@ spec:
         - name: GF_SERVER_ROOT_URL
           value: https://PLACEHOLDER_ADMIN_DOMAIN
         # Browsers send the session cookie over HTTPS only. http://localhost
-        # (kubectl port-forward) counts as secure in Chrome and Firefox. The
-        # image renderer's renderKey cookie is its own and isn't marked Secure,
-        # so it still reaches the http callback URL below. Traefik sends the
+        # (kubectl port-forward) counts as secure in Chrome and Firefox (Safari
+        # may not); any other plain-http address can't log in. The image
+        # renderer's renderKey cookie is its own and isn't marked Secure, so
+        # it still reaches the http callback URL below. Traefik sends the
         # Strict-Transport-Security header, so Grafana's own stays off.
         - name: GF_SECURITY_COOKIE_SECURE
           value: "true"

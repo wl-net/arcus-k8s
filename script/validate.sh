@@ -81,32 +81,80 @@ function validate_manifests() {
 
 # install traefik applies config/traefik-config.yaml, or with proxy-real-ip set
 # config/templates/traefik-proxy.yaml, so the two must agree apart from
-# proxyProtocol. Their valuesContent is YAML in a string, which the syntax
-# check above doesn't parse. An entry point middleware that doesn't exist
-# breaks every router on that entry point, so each @kubernetescrd one must be
-# created by the chart's extraObjects.
+# proxyProtocol, which only the template has, on web and websecure. Their
+# valuesContent is YAML in a string, which the syntax check above doesn't
+# parse. Left unset, failurePolicy is reinstall, which uninstalls Traefik when
+# an upgrade fails. An entry point middleware that doesn't exist breaks every
+# router on that entry point, so each must be defined in the same file: name@file
+# in providers.file.content, or <namespace>-<name>@kubernetescrd as a Middleware
+# in extraObjects. A redirect without allowACMEByPass would also redirect
+# Let's Encrypt's HTTP-01 challenge.
 function _validate_traefik_config() {
   local output
   if output=$(python3 - "$ROOT/config/traefik-config.yaml" "$ROOT/config/templates/traefik-proxy.yaml" 2>&1 <<'PY'
 import sys, yaml
-plain, proxy = (yaml.safe_load(yaml.safe_load(open(f))["spec"]["valuesContent"]) for f in sys.argv[1:3])
 problems = []
-for name, port in (proxy.get("ports") or {}).items():
-    if (port or {}).pop("proxyProtocol", None) != {"trustedIPs": ["PLACEHOLDER_PROXY_IP"]}:
-        problems.append(f"traefik-proxy.yaml: ports.{name}.proxyProtocol.trustedIPs isn't [PLACEHOLDER_PROXY_IP]")
-if plain != proxy:
-    problems.append("traefik-config.yaml and templates/traefik-proxy.yaml differ in more than proxyProtocol")
-created = {f"{o['metadata']['namespace']}-{o['metadata']['name']}@kubernetescrd"
-           for o in plain.get("extraObjects") or [] if o.get("kind") == "Middleware"}
-for name, port in (plain.get("ports") or {}).items():
-    for mw in ((port or {}).get("http") or {}).get("middlewares") or []:
-        if mw.endswith("@kubernetescrd") and mw not in created:
-            problems.append(f"ports.{name}.http.middlewares: {mw} isn't a Middleware in extraObjects")
+def check(label, path, proxy):
+    try:
+        spec = (yaml.safe_load(open(path)) or {}).get("spec") or {}
+        values = yaml.safe_load(spec.get("valuesContent") or "")
+    except (OSError, yaml.YAMLError) as e:
+        problems.append(f"{label}: {e}".replace("\n", " "))
+        return None
+    if not isinstance(values, dict):
+        problems.append(f"{label}: spec.valuesContent isn't a YAML mapping")
+        return None
+    if spec.get("failurePolicy") not in ("retry", "abort"):
+        problems.append(f"{label}: spec.failurePolicy is {spec.get('failurePolicy') or 'unset'}; set retry "
+                        "(unset means reinstall, which uninstalls Traefik when an upgrade fails)")
+    ports = values.get("ports") or {}
+    for name, port in ports.items():
+        if not isinstance(port, dict):
+            if port is not None:  # null removes one of the chart's ports
+                problems.append(f"{label}: ports.{name} isn't a mapping")
+            continue
+        pp = port.pop("proxyProtocol", None)
+        if proxy and name in ("web", "websecure") and pp != {"trustedIPs": ["PLACEHOLDER_PROXY_IP"]}:
+            problems.append(f"{label}: ports.{name}.proxyProtocol isn't trustedIPs: [PLACEHOLDER_PROXY_IP]")
+        elif pp is not None and not proxy:
+            problems.append(f"{label}: ports.{name} has proxyProtocol, which belongs in templates/traefik-proxy.yaml only")
+        if (port.get("http") or {}).get("redirections") and port.get("allowACMEByPass") is not True:
+            problems.append(f"{label}: ports.{name} redirects without allowACMEByPass: true, "
+                            "so Let's Encrypt's HTTP-01 challenge would be redirected too")
+    file_provider = (values.get("providers") or {}).get("file") or {}
+    defined = set()
+    if file_provider.get("enabled"):
+        content = file_provider.get("content") or {}
+        defined |= {f"{n}@file" for n in (content.get("http") or {}).get("middlewares") or {}}
+    for o in values.get("extraObjects") or []:
+        if isinstance(o, dict) and o.get("kind") == "Middleware":
+            meta = o.get("metadata") or {}
+            if not meta.get("namespace") or not meta.get("name"):
+                problems.append(f"{label}: extraObjects Middleware {meta.get('name') or '(no name)'} "
+                                "needs metadata.name and metadata.namespace")
+            else:
+                defined.add(f"{meta['namespace']}-{meta['name']}@kubernetescrd")
+    for name, port in ports.items():
+        for mw in ((port.get("http") or {}).get("middlewares") or []) if isinstance(port, dict) else []:
+            if not isinstance(mw, str) or "@" not in mw:
+                problems.append(f"{label}: ports.{name}.http.middlewares: {mw!r} needs its provider (name@file)")
+            elif mw not in defined:
+                problems.append(f"{label}: ports.{name}.http.middlewares: {mw} isn't defined in this file "
+                                "(in providers.file.content for @file, as an extraObjects Middleware for @kubernetescrd)")
+    spec.pop("valuesContent", None)
+    return spec, values
+try:
+    plain = check("traefik-config.yaml", sys.argv[1], False)
+    proxy = check("templates/traefik-proxy.yaml", sys.argv[2], True)
+    if plain and proxy and plain != proxy:
+        problems.append("traefik-config.yaml and templates/traefik-proxy.yaml differ in more than proxyProtocol")
+except Exception as e:
+    problems.append(f"couldn't check: {type(e).__name__}: {e}")
 print("\n".join(problems))
 sys.exit(1 if problems else 0)
 PY
   ); then
-    echo "  OK:   the two Traefik configs agree apart from proxyProtocol, and their entry point middlewares exist"
+    echo "  OK:   both Traefik configs set failurePolicy retry or abort, match apart from proxyProtocol, define each entry point middleware they use, and redirect only with allowACMEByPass"
     return 0
   fi
   echo "  FAIL: Traefik config"
