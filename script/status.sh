@@ -279,23 +279,34 @@ function _infra_version_check() {
 
 function info() {
   load
-  IPADDRESS=$($KUBECTL get service -n kube-system traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
-  HUB_IPADDRESS=$($KUBECTL get service hub-bridge-service -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+  local ip hub_ip lb='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}'
+  # Empty when the Service is missing or has no address yet. That is reported
+  # below rather than ending info (and setup, which runs it last) with an error.
+  ip=$($KUBECTL get service -n kube-system traefik -o jsonpath="$lb" 2>/dev/null) || ip=''
+  hub_ip=$($KUBECTL get service hub-bridge-service -o jsonpath="$lb" 2>/dev/null) || hub_ip=''
+  local web=${ip:-<no address>} hub=${hub_ip:-<no address>}
 
   echo "DNS -> IP/Port Mappings: "
   echo "If these IP addresses are private, you are responsible for setting up port forwarding"
   echo ""
-  echo "${ARCUS_DOMAIN_NAME}:80           -> $IPADDRESS:80"
-  echo "${ARCUS_DOMAIN_NAME}:443          -> $IPADDRESS:443"
-  echo "client.${ARCUS_DOMAIN_NAME}:443   -> $IPADDRESS:443"
-  echo "static.${ARCUS_DOMAIN_NAME}:443   -> $IPADDRESS:443"
-  echo "api.${ARCUS_DOMAIN_NAME}:443      -> $IPADDRESS:443"
-  echo "admin.${ARCUS_DOMAIN_NAME}:443    -> $IPADDRESS:443"
+  echo "${ARCUS_DOMAIN_NAME}:80           -> $web:80"
+  echo "${ARCUS_DOMAIN_NAME}:443          -> $web:443"
+  echo "client.${ARCUS_DOMAIN_NAME}:443   -> $web:443"
+  echo "static.${ARCUS_DOMAIN_NAME}:443   -> $web:443"
+  echo "api.${ARCUS_DOMAIN_NAME}:443      -> $web:443"
+  echo "admin.${ARCUS_DOMAIN_NAME}:443    -> $web:443"
   # apply gives an admin domain outside ui-service-ingress its own Ingress
   if [[ -n "${ARCUS_ADMIN_DOMAIN-}" && "$ARCUS_ADMIN_DOMAIN" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
-    printf '%-*s -> %s\n' "$(( ${#ARCUS_DOMAIN_NAME} + 13 ))" "${ARCUS_ADMIN_DOMAIN}:443" "$IPADDRESS:443"
+    printf '%-*s -> %s\n' "$(( ${#ARCUS_DOMAIN_NAME} + 13 ))" "${ARCUS_ADMIN_DOMAIN}:443" "$web:443"
   fi
-  echo "hub.${ARCUS_DOMAIN_NAME}:8082     -> $HUB_IPADDRESS:8082"
+  echo "hub.${ARCUS_DOMAIN_NAME}:8082     -> $hub:8082"
+
+  if [[ -z "$ip" || -z "$hub_ip" ]]; then
+    echo ""
+    [[ -n "$ip" ]] || echo "Traefik's Service (kube-system/traefik) is missing or has no external address yet."
+    [[ -n "$hub_ip" ]] || echo "hub-bridge-service is missing or has no external address yet."
+    echo "See 'kubectl get service -A | grep LoadBalancer', and ./arcuscmd.sh verifyconfig, which checks the MetalLB settings."
+  fi
 }
 
 function connectivity_check() {
@@ -316,6 +327,8 @@ function connectivity_check() {
     "https://${ARCUS_DOMAIN_NAME}"
     "https://client.${ARCUS_DOMAIN_NAME}"
     "https://static.${ARCUS_DOMAIN_NAME}"
+    # api-bridge answers 404 at /; /check is its health check
+    "https://api.${ARCUS_DOMAIN_NAME}/check"
   )
   [[ -n "${ARCUS_ADMIN_DOMAIN-}" ]] && domains+=("https://${ARCUS_ADMIN_DOMAIN}")
 
@@ -323,6 +336,7 @@ function connectivity_check() {
   echo "DNS Resolution:"
   for url in "${domains[@]}"; do
     local host="${url#https://}"
+    host=${host%%/*}
     local resolved
     # Under pipefail a missing dig, or getent finding nothing, would exit the script
     resolved=$(dig +short "$host" 2>/dev/null | tail -1) || true
@@ -343,6 +357,7 @@ function connectivity_check() {
   echo "Connectivity Check:"
   for url in "${domains[@]}"; do
     local host="${url#https://}"
+    host=${host%%/*}
     local status enddate cert_info
     status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$url") || status="000"
     enddate=$(echo | openssl s_client -connect "${host}:443" -servername "$host" 2>/dev/null \
