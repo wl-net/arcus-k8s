@@ -164,16 +164,16 @@ Each node stores its local configuration in `.config/` (git-ignored). These file
 | `domain.name` | Yes | Main Arcus domain (e.g. `arcus.example.com`) |
 | `admin.email` | Yes | Let's Encrypt admin email |
 | `cert-issuer` | Yes | `staging` or `production` |
-| `overlay-name` | Yes | Kustomize overlay to use (e.g. `local-production-cluster`) |
+| `overlay-name` | Optional | Kustomize overlay under `overlays/` to use (default `local-production`; e.g. `local-production-cluster`); `configure` doesn't write it |
 | `metallb` | On k3s | `yes` or `no` — MetalLB gives Traefik and hub-bridge their addresses; required on k3s (`setup` writes `yes`), `no` only where the cluster's provider does that. Without the file, a set `subnet` counts as `yes` |
 | `subnet` | If MetalLB | MetalLB IP range (e.g. `192.168.1.200-192.168.1.207`) |
 | `proxy-real-ip` | Optional | Upstream proxy IP/subnet for PROXY protocol (e.g. `192.168.1.1/32`) |
 | `cassandra-host` | Yes | Cassandra contact points, comma-separated (e.g. `10.0.0.10,10.0.0.11`) |
 | `zookeeper-host` | Yes | ZooKeeper connect string, every ensemble member comma-separated (e.g. `10.0.0.30:2181,10.0.0.31:2181,10.0.0.32:2181`); with one member listed, the services lose their sessions whenever it is away |
 | `kafka-host` | Yes | Kafka bootstrap server `host:port` (e.g. `10.0.0.20:9092`) |
-| `cassandra-dc` | Optional | Local datacenter of a multi-datacenter Cassandra cluster (e.g. `DC1`); `apply` then sets `CASSANDRA_LOADBALANCINGPOLICY` to `roundrobindc` and `CASSANDRA_LOCAL_DATACENTER` in the `-local` `cluster-config-tunable.yaml` |
-| `cassandra-history-dc` | With `cassandra-dc` | Datacenter for the history keyspace, `CASSANDRA_HISTORY_LOCAL_DATACENTER` (default: `cassandra-dc`) |
-| `kafka-client-rack` | Optional | Kafka client rack (e.g. `dc1`), which `apply` writes to `KAFKA_CLIENT_RACK` in the `-local` `cluster-config-tunable.yaml` |
+| `cassandra-dc` | Optional | Local datacenter of a multi-datacenter Cassandra cluster (e.g. `DC1`). `apply` writes it into the `-local` `cluster-config-tunable.yaml` by replacing values already there: `CASSANDRA_LOCAL_DATACENTER`'s, and `CASSANDRA_LOADBALANCINGPOLICY: roundrobin` becomes `roundrobindc`. It never adds a missing key, so a tunable from before a key existed needs it added by hand; without `CASSANDRA_LOCAL_DATACENTER`, the policy switches while the local datacenter stays at the driver's default |
+| `cassandra-history-dc` | With `cassandra-dc` | Datacenter for the history keyspace (default: `cassandra-dc`); replaces the value of `CASSANDRA_HISTORY_LOCAL_DATACENTER` in the cluster tunable, which must already have the key |
+| `kafka-client-rack` | Optional | Kafka client rack (e.g. `dc1`); `configure` asks for it only with `cassandra-dc`, defaulting to that name in lower case. Replaces the value of `KAFKA_CLIENT_RACK` in the cluster tunable, which must already have the key |
 | `admin-domain` | Optional | Grafana admin domain (e.g. `admin.arcus-dc1.example.com`) |
 | `peer-admin-domains` | Optional | Admin domains of the other datacenters, comma-separated (e.g. `admin.arcus-dc2.example.com`); this node alerts when their Grafana or public services stop answering |
 | `cert-solver` | Optional | `http` (default) or `dns` — use DNS-01 challenges via Route 53 |

@@ -12,7 +12,7 @@ Kubernetes deployment infrastructure for [Arcus Smart Home](https://github.com/a
 
 # Or step by step / cloud deployment
 ./arcuscmd.sh configure          # Configure domain, secrets, external services, and MetalLB
-./arcuscmd.sh k3s                # Install k3s (skip for cloud)
+./arcuscmd.sh k3s                # Install k3s (skip if the cluster already runs k3s)
 ./arcuscmd.sh install            # Install infrastructure (MetalLB if enabled, traefik, cert-manager)
 ./arcuscmd.sh apply              # Provision the database schemas, then deploy Arcus to the cluster
 
@@ -97,25 +97,16 @@ traefik   LoadBalancer   10.43.54.181    172.16.6.4    80:30359/TCP,443:31988/TC
 
 This shows that 172.16.6.4 is the shared IP for the Arcus web ingress (ui-server, client-bridge, static, etc.) via Traefik. 
 
-It's beyond the scope of this document to describe how to configure your network, but at a high level you will need to forward ports 80 and 443 to Traefik's address and 8082 to hub-bridge's (port forwarding). Forward them without rewriting the source address (no masquerading or source NAT): Traefik passes each client's address on to the services, which log it, and a router that rewrites it makes every client look like the router. Replies have to go back through the same router, so it should be the Arcus node's default gateway.
+It's beyond the scope of this document to describe how to configure your network, but at a high level your router needs to forward ports 80 and 443 to Traefik's address and 8082 to hub-bridge's (port forwarding). Don't source-NAT (masquerade) that inbound traffic: Traefik passes each client's address on to the services, which log it, and a router that rewrites the source makes every client look like the router. Replies have to go back through the same router, so it should be the Arcus node's default gateway. Client addresses survive on 80 and 443 only: hub-bridge's Service uses `externalTrafficPolicy: Cluster`, so inside the cluster a hub's address is rewritten to a node's whatever the router does.
 
-Example for a Linux router, with GATEWAY_IP replaced by its public address. It lets through only these connections and their replies, and leaves everything else to the FORWARD chain's policy, which should be DROP:
+Without source NAT, a device on the same network as the MetalLB addresses (as in the DHCP example above) can't reach Arcus through the router's public address. A phone at home that looks up `client.<domain>`, or a hub that looks up `hub.<domain>`, gets the public address, and the router forwards the connection to the MetalLB address; the node, on the same link as the device, answers directly from that address, and the device, which expects the answer from the public address, drops it. There are two ways round this:
 
-```
-sysctl -w net.ipv4.ip_forward=1
-iptables -t nat -A PREROUTING -p tcp -d GATEWAY_IP --dport 8082 -j DNAT --to-destination 172.16.6.2:8082
-iptables -t nat -A PREROUTING -p tcp -d GATEWAY_IP --dport 443 -j DNAT --to-destination 172.16.6.4:443
-iptables -t nat -A PREROUTING -p tcp -d GATEWAY_IP --dport 80 -j DNAT --to-destination 172.16.6.4:80
-iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A FORWARD -p tcp -d 172.16.6.2 --dport 8082 -m conntrack --ctstate NEW -j ACCEPT
-iptables -A FORWARD -p tcp -d 172.16.6.4 -m multiport --dports 80,443 -m conntrack --ctstate NEW -j ACCEPT
-```
+- Local DNS overrides on your network that point the Arcus names (`<domain>`, `client.`, `static.`, `api.`, `admin.` and `hub.<domain>`) at the MetalLB addresses. This is the better one: devices at home connect straight to Arcus, and Traefik sees their own addresses too.
+- A masquerade on the router limited to translated traffic from your network, for example `iptables -t nat -I POSTROUTING -s <LAN subnet> -d <MetalLB addresses> -m conntrack --ctstate DNAT -j MASQUERADE`. Clients on the Internet keep their addresses; devices at home appear as the router.
 
-Or set up the same port forwards in your router.
+If a proxy in front of Arcus opens its own connections to Traefik instead of forwarding packets (HAProxy, for example), run it in TCP mode with TLS passed through, and have it send PROXY protocol on 80 and 443 only: hub-bridge on 8082 isn't behind Traefik and must get its connections without a PROXY header. Write the proxy's address, a single address or CIDR, to `.config/proxy-real-ip` (e.g. `192.168.1.1/32`) and run `./arcuscmd.sh install traefik` before the proxy starts sending PROXY headers, since an entry point without proxyProtocol breaks the connections that carry one. Traefik then takes the client's address from the PROXY header on connections from that address; without it, every request seems to come from the proxy.
 
-If a proxy in front of Arcus terminates the connections instead of forwarding them (HAProxy, for example), have it send PROXY protocol to Traefik, write its address to `.config/proxy-real-ip` (e.g. `192.168.1.1/32`) and run `./arcuscmd.sh install traefik`. Traefik then takes the client's address from the PROXY header on connections from that address; without it, every request seems to come from the proxy.
-
-For cloud hosting, answer no to MetalLB in `./arcuscmd.sh configure` (see above). The provider gives the two LoadBalancer Services their addresses, which `info` and the kubectl commands above show; open ports 80, 443 and 8082 to them in the provider's firewall.
+For cloud hosting, arcuscmd still needs k3s with its bundled Traefik: `install` configures Traefik through a k3s HelmChartConfig, and the Ingress and the Let's Encrypt HTTP-01 solver use the `traefik` IngressClass. A managed Kubernetes service that isn't k3s won't work. Answer no to MetalLB only when the provider gives that k3s cluster's LoadBalancer Services their addresses (see above), and open ports 80, 443 and 8082 to them in the provider's firewall.
 
 ## Using a production certificate
 
@@ -239,16 +230,16 @@ You can also write the files directly:
 | `domain.name` | Yes | Main Arcus domain (e.g. `arcus.example.com`) |
 | `admin.email` | Yes | Let's Encrypt admin email |
 | `cert-issuer` | Yes | `staging` or `production` |
-| `overlay-name` | Yes | Kustomize overlay to use (e.g. `local-production-cluster`) |
+| `overlay-name` | Optional | Kustomize overlay under `overlays/` to use (default `local-production`; e.g. `local-production-cluster`); `configure` doesn't write it |
 | `metallb` | On k3s | `yes` or `no` — MetalLB gives Traefik and hub-bridge their addresses; required on k3s (`setup` writes `yes`), `no` only where the cluster's provider does that. Without the file, a set `subnet` counts as `yes` |
 | `subnet` | If MetalLB | MetalLB IP range (e.g. `192.168.1.200-192.168.1.207`) |
 | `proxy-real-ip` | Optional | Upstream proxy IP/subnet for PROXY protocol (e.g. `192.168.1.1/32`) |
 | `cassandra-host` | Yes | Cassandra contact points, comma-separated (e.g. `10.0.0.10,10.0.0.11`) |
 | `zookeeper-host` | Yes | ZooKeeper connect string, every ensemble member comma-separated (e.g. `10.0.0.30:2181,10.0.0.31:2181,10.0.0.32:2181`); with one member listed, the services lose their sessions whenever it is away |
 | `kafka-host` | Yes | Kafka bootstrap server `host:port` (e.g. `10.0.0.20:9092`) |
-| `cassandra-dc` | Optional | Local datacenter of a multi-datacenter Cassandra cluster (e.g. `DC1`); `apply` then sets `CASSANDRA_LOADBALANCINGPOLICY` to `roundrobindc` and `CASSANDRA_LOCAL_DATACENTER` in the `-local` `cluster-config-tunable.yaml` |
-| `cassandra-history-dc` | With `cassandra-dc` | Datacenter for the history keyspace, `CASSANDRA_HISTORY_LOCAL_DATACENTER` (default: `cassandra-dc`) |
-| `kafka-client-rack` | Optional | Kafka client rack (e.g. `dc1`), which `apply` writes to `KAFKA_CLIENT_RACK` in the `-local` `cluster-config-tunable.yaml` |
+| `cassandra-dc` | Optional | Local datacenter of a multi-datacenter Cassandra cluster (e.g. `DC1`). `apply` writes it into the `-local` `cluster-config-tunable.yaml` by replacing values already there: `CASSANDRA_LOCAL_DATACENTER`'s, and `CASSANDRA_LOADBALANCINGPOLICY: roundrobin` becomes `roundrobindc`. It never adds a missing key, so a tunable from before a key existed needs it added by hand; without `CASSANDRA_LOCAL_DATACENTER`, the policy switches while the local datacenter stays at the driver's default |
+| `cassandra-history-dc` | With `cassandra-dc` | Datacenter for the history keyspace (default: `cassandra-dc`); replaces the value of `CASSANDRA_HISTORY_LOCAL_DATACENTER` in the cluster tunable, which must already have the key |
+| `kafka-client-rack` | Optional | Kafka client rack (e.g. `dc1`); `configure` asks for it only with `cassandra-dc`, defaulting to that name in lower case. Replaces the value of `KAFKA_CLIENT_RACK` in the cluster tunable, which must already have the key |
 | `admin-domain` | Optional | Grafana admin domain (e.g. `admin.arcus-dc1.example.com`) |
 | `peer-admin-domains` | Optional | Admin domains of the other datacenters, comma-separated (e.g. `admin.arcus-dc2.example.com`); this node alerts when their Grafana or public services stop answering |
 | `cert-solver` | Optional | `http` (default) or `dns` — use DNS-01 challenges via Route 53 |
@@ -265,7 +256,7 @@ You can also write the files directly:
 | `lockdown` | Written by `security lockdown` | `yes` while this datacenter refuses risky client operations; removed by `security unlock` |
 | `image-version/<service>` | Written by `deploy --version` | Image tag a service was moved to ahead of `config/kustomization.yaml`; removed by `apply` once the configured tag catches up |
 
-This node's own Arcus settings go in `overlays/<overlay>-local/arcus-config-tunable.yaml` and `cluster-config-tunable.yaml`, which start as copies of the committed overlay's and which `apply` keeps. Everything else `apply` deploys from `overlays/<overlay>-local/` it writes again on every run (from the committed overlay, `config/`, `.config/` and, for the lockdown patch, the live bridges), so edits there are lost. `apply` changes the cluster tunable in one way only: it writes `.config/cassandra-dc`, `cassandra-history-dc` and `kafka-client-rack` into it when they are set.
+This node's own Arcus settings go in `overlays/<overlay>-local/arcus-config-tunable.yaml` and `cluster-config-tunable.yaml`, which start as copies of the committed overlay's and which `apply` keeps. Everything else `apply` deploys from `overlays/<overlay>-local/` it writes again on every run (from the committed overlay, `config/`, `.config/` and, for the lockdown patch, the live bridges), so edits there are lost. The only change `apply` makes to them is in the cluster tunable: with `.config/cassandra-dc`, `cassandra-history-dc` or `kafka-client-rack` set, it replaces the values of the keys they belong to (see the table above), and it adds none that is missing.
 
 ## Starting over
 
