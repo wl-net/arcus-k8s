@@ -1,0 +1,76 @@
+# Grafana on admin.<domain>, open only to the addresses in admin-allowlist.
+# apply copies this file into the -local overlay with the domain, the
+# certificate for cert-issuer and .config/admin-allowed-sources filled in
+# (_render_admin_ingress in script/deploy.sh), and applies it on its own before
+# the rest, so the Middleware is there before the routes that name it. A
+# separate admin domain (.config/admin-domain) gets the same pair of routes in
+# dc-admin-ingress.yaml.
+#
+# ipAllowList matches the address of the connection, after PROXY protocol from
+# .config/proxy-real-ip (Traefik ignores the header from anyone else), not
+# X-Forwarded-For, which a client could write. Everyone else gets 403.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: admin-allowlist
+  namespace: default
+spec:
+  ipAllowList:
+    # apply writes .config/admin-allowed-sources here; without it, everyone
+    sourceRange:
+    - 0.0.0.0/0
+    - ::/0
+---
+# No cert-manager annotation: admin.<domain> stays in ui-service-ingress's TLS
+# hosts, so its certificate already covers this name. The secret is named here
+# so Traefik serves it for this host whatever else changes.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: admin-ingress
+  annotations:
+    # <namespace>-<name> of the Middleware above
+    traefik.ingress.kubernetes.io/router.middlewares: default-admin-allowlist@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: admin.arcussmarthome.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: grafana-service
+            port:
+              number: 3000
+  tls:
+  - secretName: nginx-staging-tls
+    hosts:
+    - admin.arcussmarthome.com
+---
+# Grafana's health check, open to everyone for GET and HEAD over HTTPS (on
+# port 80 admin-ingress and its allowlist answer): this datacenter's
+# Public Endpoint Unreachable probe and the other datacenters' Peer Datacenter
+# Unreachable probes reach it from their public addresses, which change.
+# Grafana answers those two before it looks at credentials, with its database
+# status (GF_AUTH_ANONYMOUS_HIDE_VERSION drops the version). Any other method
+# or path falls through to admin-ingress and its allowlist, since Grafana would
+# check a password or token sent with it. An IngressRoute, because an Ingress
+# can't match the method; its rule is longer than admin-ingress's, so it wins.
+# No tls of its own: like the Ingress routes it takes websecure's, and Traefik
+# picks the certificate by name from those the Ingresses load.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: admin-health
+  namespace: default
+spec:
+  entryPoints:
+  - websecure
+  routes:
+  - kind: Rule
+    match: Host(`admin.arcussmarthome.com`) && Path(`/api/health`) && (Method(`GET`) || Method(`HEAD`))
+    services:
+    - name: grafana-service
+      port: 3000

@@ -56,6 +56,11 @@ spec:
           value: loki
         - name: GF_UNIFIED_ALERTING_STATE_HISTORY_LOKI_REMOTE_URL
           value: http://loki-service.default.svc.cluster.local:3100
+        # /api/health is open to everyone (admin-ingress.yaml); without this it
+        # also answers Grafana's version and commit. The probes read only
+        # "database": "ok"
+        - name: GF_AUTH_ANONYMOUS_HIDE_VERSION
+          value: "true"
         # Don't send usage statistics to Grafana Labs, or check grafana.com for
         # new Grafana and plugin versions (every 10 minutes); Dependabot
         # proposes new versions instead

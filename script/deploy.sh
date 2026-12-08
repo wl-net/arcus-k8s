@@ -86,6 +86,151 @@ function _render_loki_config() {
   sed "s/PLACEHOLDER_LOKI_RETENTION/$((days * 24))h/" "$ROOT/config/extrafiles/loki.yaml" > "$1"
 }
 
+# Print the entries of .config/admin-allowed-sources one per line: IPv4 and IPv6
+# addresses and CIDR ranges, separated by commas, spaces or newlines; # starts
+# a comment that runs to the end of the line. If one isn't an address or range,
+# print why and fail: Traefik would refuse the Middleware and drop the admin
+# routes with it.
+function _admin_sources() {
+  [[ -n "${ARCUS_ADMIN_ALLOWED_SOURCES-}" ]] || return 0
+  if ! command -v python3 > /dev/null; then
+    echo "python3, which checks it, is not installed"
+    return 1
+  fi
+  python3 - "$ARCUS_ADMIN_ALLOWED_SOURCES" <<'PY'
+import ipaddress, re, sys
+text = re.sub(r"#[^\n]*", "", sys.argv[1])
+entries = [e for e in re.split(r"[,\s]+", text) if e]
+for e in entries:
+    # Only what Go's net.ParseIP and ParseCIDR take: no netmasks, no zones
+    try:
+        if not re.fullmatch(r"[0-9A-Fa-f.:]+(/[0-9]{1,3})?", e):
+            raise ValueError
+        ipaddress.ip_network(e, strict=False)
+    except ValueError:
+        print(f"'{e}' is not an IP address or CIDR range")
+        sys.exit(1)
+print("\n".join(entries))
+PY
+}
+
+# Print the arguments of kube-system's Traefik, one per line; fail when they
+# can't be read (no such Deployment, no access, no cluster)
+function _traefik_args() {
+  $KUBECTL get deployment -n kube-system traefik \
+    -o jsonpath='{range .spec.template.spec.containers[0].args[*]}{@}{"\n"}{end}' 2>/dev/null
+}
+
+# Print, one per line, what would let more through the admin-allowlist than its
+# list says: an entry that is a /0, has host bits set (Traefik widens it to the
+# network), or covers k3s's default pod network or proxy-real-ip; a
+# proxy-real-ip that is wide or covers the pod network, since Traefik believes
+# a PROXY header from any address in it; and, when the cluster answers, a
+# Traefik that doesn't see each client's own address: externalTrafficPolicy
+# other than Local, PROXY protocol trusted from anyone, or not from all of
+# proxy-real-ip. Prints nothing while the list is empty.
+function _admin_allowlist_warnings() {
+  local sources etp args
+  if ! sources=$(_admin_sources) || [[ -z "$sources" ]]; then
+    return 0
+  fi
+  if etp=$($KUBECTL get service -n kube-system traefik -o jsonpath='{.spec.externalTrafficPolicy}' 2>/dev/null) \
+      && [[ "$etp" != Local ]]; then
+    echo "Traefik's Service has externalTrafficPolicy ${etp:-unset}, not Local, so every client arrives as the node; run ./arcuscmd.sh install traefik"
+  fi
+  # Empty when they can't be read, and then not checked
+  args=$(_traefik_args) || args=""
+  python3 - "$sources" "${ARCUS_PROXY_REAL_IP-}" "$args" <<'PY'
+import ipaddress, re, sys
+
+MAPPED = ipaddress.ip_network("::ffff:0:0/96")
+# k3s's default --cluster-cidr
+PODS = ipaddress.ip_network("10.42.0.0/16")
+
+def net(text):
+    # As Go's net.IPNet.Contains, which Traefik uses, matches it: from /96 up,
+    # ::ffff:a.b.c.d/n is the IPv4 range a.b.c.d/(n-96)
+    n = ipaddress.ip_network(text, strict=False)
+    if n.version == 6 and n.prefixlen >= 96 and n.subnet_of(MAPPED):
+        n = ipaddress.ip_network(f"{n.network_address.ipv4_mapped}/{n.prefixlen - 96}")
+    return n
+
+def nets(text):
+    out = []
+    for e in re.split(r"[,\s]+", text.strip()):
+        try:
+            out.append((e, net(e)))
+        except ValueError:
+            pass
+    return out
+
+def overlaps(a, b):
+    return a.version == b.version and a.overlaps(b)
+
+proxies = nets(sys.argv[2])
+for e, n in nets(sys.argv[1]):
+    if n.prefixlen == 0:
+        print(f"{e} lets in every IPv{n.version} address")
+        continue
+    i = ipaddress.ip_interface(e)
+    if i.ip != i.network.network_address:
+        print(f"{e} has host bits set, so Traefik lets in all of {n}")
+    if overlaps(n, PODS):
+        print(f"{e} covers k3s's pod network ({PODS}): any pod, and the node itself (10.42.0.1), that connects to Traefik inside the cluster gets in")
+    for p_text, p in proxies:
+        if overlaps(n, p):
+            print(f"{e} covers proxy-real-ip ({p_text}): whatever reaches Traefik through the proxy without a PROXY header gets in")
+
+for p_text, p in proxies:
+    if p.num_addresses > 8:
+        print(f"proxy-real-ip ({p_text}) is wider than a few proxies, and Traefik takes the PROXY header from all of {p}: any device there can claim a listed address")
+    if overlaps(p, PODS):
+        print(f"proxy-real-ip ({p_text}) covers k3s's pod network ({PODS}): any pod can send Traefik a PROXY header claiming a listed address")
+
+args = [a.lower() for a in sys.argv[3].split("\n") if a]
+for ep in ("web", "websecure") if args else ():
+    flag = f"--entrypoints.{ep}.proxyprotocol."
+    if flag + "insecure" in args or flag + "insecure=true" in args:
+        print(f"Traefik's {ep} entry point trusts PROXY protocol from anyone, so a client can claim any address; run ./arcuscmd.sh install traefik")
+    trusted = [t for a in args if a.startswith(flag + "trustedips=")
+               for _, t in nets(a[len(flag + "trustedips="):])]
+    missing = [p_text for p_text, p in proxies
+               if not any(p.version == t.version and p.subnet_of(t) for t in trusted)]
+    if missing:
+        print(f"Traefik's {ep} entry point doesn't trust PROXY protocol from proxy-real-ip ({', '.join(missing)}), so it sees the proxy instead of the client; run ./arcuscmd.sh install traefik")
+PY
+}
+
+# Write config/service/admin-ingress.yaml to $1 for this datacenter: Grafana's
+# routes on admin.<domain> with the certificate for cert-issuer, and the
+# admin-allowlist Middleware's sourceRange from .config/admin-allowed-sources.
+# Without that it keeps config/'s 0.0.0.0/0 and ::/0, so anyone reaches Grafana.
+function _render_admin_ingress() {
+  local sources cert=staging
+  if ! sources=$(_admin_sources); then
+    echo "Error: .config/admin-allowed-sources: ${sources}."
+    return 1
+  fi
+  if [[ "${ARCUS_CERT_TYPE:-}" == production ]]; then
+    cert=production
+  fi
+  sed -e "s/arcussmarthome\.com/${ARCUS_DOMAIN_NAME}/g" -e "s/nginx-staging-tls/nginx-${cert}-tls/g" \
+    "$ROOT/config/service/admin-ingress.yaml" | SOURCES="$sources" awk '
+      # The list under sourceRange: becomes the configured entries
+      skip && /^ *- / { next }
+      { skip = 0 }
+      /^ *sourceRange:$/ && ENVIRON["SOURCES"] != "" {
+        print
+        indent = $0
+        sub(/sourceRange:$/, "", indent)
+        n = split(ENVIRON["SOURCES"], entry, "\n")
+        for (i = 1; i <= n; i++) print indent "- " entry[i]
+        skip = 1
+        next
+      }
+      { print }' > "$1"
+}
+
 # Print Grafana alerting provisioning for the contact points in .config/alert-*:
 # a Discord contact point, a Pushover one, and a notification policy that sends
 # every alert to Discord and critical ones to Pushover as well (with only
@@ -511,14 +656,59 @@ function _run_schema_jobs_in() {
   _wait_schema_jobs "${to_run[@]}"
 }
 
+# A dc-admin-ingress this apply didn't render (.config/admin-domain unset, empty
+# or admin.<domain>) stays, since the other datacenters may still probe that
+# domain's /api/health, and deleting it would take its Certificate with it. It
+# is put behind the admin-allowlist so it can't get round the list, and apply
+# says what to do with it. A leftover dc-admin-health IngressRoute answers only
+# GET and HEAD /api/health, as designed, so it is only reported.
+function _guard_stale_dc_admin() {
+  local found hosts middlewares health=""
+  if ! found=$($KUBECTL get ingress dc-admin-ingress --ignore-not-found -o name); then
+    echo "Warning: couldn't check for a dc-admin-ingress left from a separate admin domain (above),"
+    echo "  which would reach Grafana without the admin-allowlist. Run apply again."
+    return 0
+  fi
+  [[ -n "$found" ]] || return 0
+  if ! hosts=$($KUBECTL get ingress dc-admin-ingress -o jsonpath='{.spec.rules[*].host}') \
+      || ! middlewares=$($KUBECTL get ingress dc-admin-ingress \
+        -o jsonpath='{.metadata.annotations.traefik\.ingress\.kubernetes\.io/router\.middlewares}'); then
+    echo "Warning: couldn't read Ingress dc-admin-ingress, left from a separate admin domain (above),"
+    echo "  which may reach Grafana without the admin-allowlist. Run apply again."
+    return 0
+  fi
+  if [[ ",${middlewares// /}," != *,default-admin-allowlist@kubernetescrd,* ]]; then
+    $KUBECTL annotate --overwrite ingress dc-admin-ingress \
+      "traefik.ingress.kubernetes.io/router.middlewares=default-admin-allowlist@kubernetescrd${middlewares:+,${middlewares}}" > /dev/null
+    echo "Put Ingress dc-admin-ingress (${hosts}) behind the admin-allowlist."
+  fi
+  if [[ -n "$($KUBECTL get ingressroute dc-admin-health --ignore-not-found -o name 2>/dev/null)" ]]; then
+    health=" ingressroute/dc-admin-health"
+  fi
+  echo "Warning: Ingress dc-admin-ingress (${hosts}) is in the cluster, but .config/admin-domain doesn't"
+  echo "  name a separate admin domain, so apply leaves it as it is."
+  if [[ "$hosts" == "admin.${ARCUS_DOMAIN_NAME}" ]]; then
+    echo "  admin-ingress routes ${hosts} now, so it can go:"
+  else
+    echo "  If ${hosts} is this datacenter's admin domain, write it to .config/admin-domain and"
+    echo "  apply again. If not, remove it:"
+  fi
+  echo "  'kubectl delete ingress/dc-admin-ingress${health}'. Its Certificate goes with it; the"
+  echo "  Secret dc-admin-production-tls stays until you delete it."
+}
+
 # Stop, before apply changes anything, if what install puts in the cluster isn't
-# there: cert-manager (the ClusterIssuers) and, with .config/metallb yes, MetalLB
-# (the address pool). Without them kubectl fails partway through apply.
+# there: cert-manager (the ClusterIssuers), Traefik's CRDs (which k3s installs
+# with Traefik) and CRD provider, and, with .config/metallb yes, MetalLB (the
+# address pool). Without them kubectl fails partway through apply, or Traefik
+# drops Grafana's routes.
 function _require_installed() {
-  local crds=(clusterissuers.cert-manager.io) names=cert-manager found missing="" crd
+  # Traefik's: the admin-allowlist Middleware and the admin-health IngressRoute
+  local crds=(clusterissuers.cert-manager.io middlewares.traefik.io ingressroutes.traefik.io)
+  local names="cert-manager and Traefik" found missing="" crd traefik=""
   if [[ "${ARCUS_METALLB:-}" == "yes" ]]; then
     crds+=(ipaddresspools.metallb.io)
-    names+=" and MetalLB"
+    names="cert-manager, Traefik and MetalLB"
   fi
   if ! found=$($KUBECTL get crd "${crds[@]}" --ignore-not-found -o name); then
     echo "Error: could not check the cluster for ${names}."
@@ -529,12 +719,31 @@ function _require_installed() {
       case "$crd" in
         *.cert-manager.io) missing+="${missing:+ and }cert-manager" ;;
         *.metallb.io)      missing+="${missing:+ and }MetalLB (.config/metallb is yes)" ;;
+        *.traefik.io)      traefik=yes ;;
       esac
     fi
   done
   if [[ -n "$missing" ]]; then
     echo "Error: the cluster doesn't have ${missing} installed."
     echo "Run './arcuscmd.sh install', then apply again; nothing has been changed."
+    exit 1
+  fi
+  if [[ -n "$traefik" ]]; then
+    echo "Error: the cluster doesn't have Traefik's CRDs (middlewares.traefik.io, ingressroutes.traefik.io)."
+    echo "k3s installs them with the Traefik it bundles, unless it runs with --disable=traefik;"
+    echo "'./arcuscmd.sh k3s' installs k3s with Traefik. Nothing has been changed."
+    exit 1
+  fi
+  # ...and its CRD provider, checked when kube-system's Traefik can be read (a
+  # Traefik configured by file has no arguments to read). k3s's chart turns
+  # it on with a bare --providers.kubernetescrd.
+  local args
+  if args=$(_traefik_args) && [[ -n "$args" ]] \
+      && ! grep -qiE -- '^--providers\.kubernetescrd(=true)?$' <<< "$args"; then
+    echo "Error: Traefik (kube-system/traefik) runs without --providers.kubernetescrd, so it would ignore the"
+    echo "admin-allowlist Middleware and the health IngressRoutes, and drop Grafana's routes, which name it."
+    echo "k3s's Traefik has it unless a HelmChartConfig turns it off; './arcuscmd.sh install traefik'"
+    echo "applies this repo's. Nothing has been changed."
     exit 1
   fi
 }
@@ -560,6 +769,11 @@ function apply() {
   if [[ "${ARCUS_METALLB:-}" == "yes" && -z "${ARCUS_SUBNET-}" ]]; then
     echo "Error: MetalLB is enabled but .config/subnet, its address range, is empty."
     echo "Run './arcuscmd.sh configure', which asks for it."
+    exit 1
+  fi
+  local reason
+  if ! reason=$(_admin_sources); then
+    echo "Error: .config/admin-allowed-sources: ${reason}."
     exit 1
   fi
   _require_installed
@@ -635,6 +849,8 @@ function apply() {
 
   cp config/service/ui-service-ingress.yaml "overlays/${ARCUS_OVERLAY_NAME}-local/"ui-service-ingress.yaml
   sed -i "s/arcussmarthome.com/$ARCUS_DOMAIN_NAME/" "overlays/${ARCUS_OVERLAY_NAME}-local/ui-service-ingress.yaml"
+  # Grafana on admin.<domain>, open to .config/admin-allowed-sources
+  _render_admin_ingress "overlays/${ARCUS_OVERLAY_NAME}-local/admin-ingress.yaml"
 
   if [[ "${ARCUS_METALLB:-}" == "yes" ]]; then
     cp config/templates/metallb.yaml "overlays/${ARCUS_OVERLAY_NAME}-local/metallb.yaml"
@@ -642,14 +858,13 @@ function apply() {
     $KUBECTL apply -f "overlays/${ARCUS_OVERLAY_NAME}-local/metallb.yaml"
   fi
 
-  if [[ -n "${ARCUS_ADMIN_DOMAIN-}" ]]; then
-    # Only create a separate admin ingress when the admin domain is NOT already
-    # covered by ui-service-ingress (which includes admin.$ARCUS_DOMAIN_NAME).
-    if [[ "${ARCUS_ADMIN_DOMAIN}" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
-      cp config/service/dc-admin-ingress.yaml "overlays/${ARCUS_OVERLAY_NAME}-local/dc-admin-ingress.yaml"
-      sed -i "s!PLACEHOLDER_ADMIN_DOMAIN!${ARCUS_ADMIN_DOMAIN}!" "overlays/${ARCUS_OVERLAY_NAME}-local/dc-admin-ingress.yaml"
-      $KUBECTL apply -f "overlays/${ARCUS_OVERLAY_NAME}-local/dc-admin-ingress.yaml"
-    fi
+  # A separate admin domain gets its own routes and certificate (admin-ingress
+  # covers admin.$ARCUS_DOMAIN_NAME). Without one, the generated copy goes.
+  local dc_admin="overlays/${ARCUS_OVERLAY_NAME}-local/dc-admin-ingress.yaml"
+  if [[ -n "${ARCUS_ADMIN_DOMAIN-}" && "${ARCUS_ADMIN_DOMAIN}" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
+    sed "s!PLACEHOLDER_ADMIN_DOMAIN!${ARCUS_ADMIN_DOMAIN}!" config/service/dc-admin-ingress.yaml > "$dc_admin"
+  else
+    rm -f "$dc_admin"
   fi
 
   cp config/stateful/grafana.yaml "overlays/${ARCUS_OVERLAY_NAME}-local/grafana.yaml"
@@ -723,6 +938,21 @@ function apply() {
     exit 1
   fi
 
+  # Grafana's routes on their own, the admin-allowlist Middleware first: kubectl
+  # apply -k would create the Ingresses before any traefik.io object, and a
+  # route that names a Middleware Traefik doesn't have yet is dropped. Straight
+  # after, ui-service-ingress, whose old admin.<domain> rule would otherwise
+  # tie with admin-ingress's (the same rule, so either could win) until kubectl
+  # apply -k. Then a separate admin domain's routes, or a leftover
+  # dc-admin-ingress put behind the list. kubectl apply -k finds them as they are.
+  $KUBECTL apply -f "overlays/${ARCUS_OVERLAY_NAME}-local/admin-ingress.yaml"
+  $KUBECTL apply -f "overlays/${ARCUS_OVERLAY_NAME}-local/ui-service-ingress.yaml"
+  if [[ -f "$dc_admin" ]]; then
+    $KUBECTL apply -f "$dc_admin"
+  else
+    _guard_stale_dc_admin
+  fi
+
   # Show what would change before applying, leaving out the schema jobs, which
   # were just run. kubectl diff exits 0 = no diff, 1 = has diff, >1 = error.
   local diff_exit=0
@@ -740,6 +970,10 @@ function apply() {
   git -C "$ROOT" rev-parse HEAD > "$ROOT/.cache/last-applied-rev"
 
   _warn_no_load_balancer
+  local warning
+  while IFS= read -r warning; do
+    echo "Warning: .config/admin-allowed-sources: ${warning}"
+  done < <(_admin_allowlist_warnings)
 }
 
 # Move deployment $1 onto image tag $2 if one is given, or restart it, and wait
@@ -1008,6 +1242,13 @@ function useprodcert() {
   sed -i 's/letsencrypt-staging/letsencrypt-production/g' "$ingress"
   sed -i 's/nginx-staging-tls/nginx-production-tls/g' "$ingress"
   $KUBECTL apply -f "$ingress"
+  # Grafana's admin routes serve the same certificate (and the file carries the
+  # admin-allowlist as apply rendered it)
+  local admin="overlays/${ARCUS_OVERLAY_NAME}-local/admin-ingress.yaml"
+  if [[ -f "$admin" ]]; then
+    sed -i 's/nginx-staging-tls/nginx-production-tls/g' "$admin"
+    $KUBECTL apply -f "$admin"
+  fi
 }
 
 function renewcert() {

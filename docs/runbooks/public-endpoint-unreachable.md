@@ -28,8 +28,15 @@ failing right now.
 ./arcuscmd.sh info                        # what the names should resolve to
 dig +short <name>                         # from outside the LAN if you can
 curl -vk https://<name>/ 2>&1 | grep -E 'Connected|SSL|HTTP/'
+curl -sS https://<admin domain>/api/health  # the admin domain: / answers 403 to most addresses
 kubectl get ingress; kubectl get svc traefik -n kube-system
+kubectl get middleware,ingressroute       # admin-allowlist, admin-health (dc-admin-health)
 ```
+
+On the admin domain only `GET /api/health` over HTTPS is open to everyone, and that is
+what the probe checks. Everything else there answers 403 to an address not in
+`.config/admin-allowed-sources`, so a 403 from `curl https://<admin domain>/`
+is expected from outside those networks.
 
 ## Fix
 
@@ -50,6 +57,14 @@ By where it stops:
 - **HTTP 404 / 502 / 503**: Traefik is up but the Ingress or the service
   behind it is not. `kubectl get ingress`, and [Service Down](service-down.md)
   for ui-server, client-bridge or static.
+- **HTTP 403 from the admin domain's `/api/health`**: the `admin-health`
+  IngressRoute (`dc-admin-health` for a separate admin domain) is missing, so
+  the request fell through to the allowlisted route. `kubectl get ingressroute`,
+  then `./arcuscmd.sh apply`.
+- **HTTP 404 from the admin domain**: Traefik dropped the admin routes, which it
+  does when the `admin-allowlist` Middleware they name is missing or invalid.
+  `kubectl get middleware admin-allowlist`, `./arcuscmd.sh httplogs | grep -i middleware`,
+  then `./arcuscmd.sh apply`.
 
 If it cannot be fixed quickly, `./arcuscmd.sh drain` moves users and hubs to
 the other datacenter; `./arcuscmd.sh resume` when it is back.

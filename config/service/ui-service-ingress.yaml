@@ -54,16 +54,9 @@ spec:
             name: api-bridge-service
             port:
               number: 80
-  - host: admin.arcussmarthome.com
-    http:
-      paths:
-      - path: /
-        pathType: Prefix  # `pathType` is required in Kubernetes v1 Ingress
-        backend:
-          service:
-            name: grafana-service
-            port:
-              number: 3000
+  # admin.<domain> (Grafana) is routed by admin-ingress.yaml, behind the
+  # admin-allowlist Middleware. It stays in the certificate below, as hub. does,
+  # so moving its route didn't change the certificate.
   tls:
   - secretName: nginx-staging-tls
     hosts:

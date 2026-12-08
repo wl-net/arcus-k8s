@@ -69,6 +69,37 @@ function configure() {
     fi
   fi
 
+  # Asked while the file lists no address, or a bad one (which an empty answer
+  # leaves as it is, for apply and verifyconfig to report)
+  local sources checked=""
+  if ! checked=$(_admin_sources); then
+    echo ".config/admin-allowed-sources: ${checked}."
+    checked=""
+  fi
+  if [[ -z "$checked" ]]; then
+    local admin_hosts="admin.${ARCUS_DOMAIN_NAME}"
+    if [[ -n "$ARCUS_ADMIN_DOMAIN" && "$ARCUS_ADMIN_DOMAIN" != "$admin_hosts" ]]; then
+      admin_hosts+=" and ${ARCUS_ADMIN_DOMAIN}"
+    fi
+    echo "Grafana on ${admin_hosts} can be limited to the networks you use it from:"
+    echo "their public addresses or ranges, IPv4 and IPv6 (e.g. 203.0.113.7, 2001:db8:1:2::/64)."
+    echo "A site's public address lets in everything behind it, this cluster's pods included."
+    echo "Every other address gets 403; GET /api/health over HTTPS stays open for the datacenters' checks."
+    while true; do
+      prompt sources "Addresses or CIDR ranges that may reach Grafana, comma-separated (leave empty for anyone):"
+      [[ -n "$sources" ]] || break
+      if ! checked=$(ARCUS_ADMIN_ALLOWED_SOURCES=$sources _admin_sources); then
+        echo "${checked}."
+      elif [[ -z "$checked" ]]; then
+        echo "That lists no address; leave the answer empty to let anyone in."
+      else
+        ARCUS_ADMIN_ALLOWED_SOURCES=$sources
+        echo "$ARCUS_ADMIN_ALLOWED_SOURCES" > "$ARCUS_CONFIGDIR/admin-allowed-sources"
+        break
+      fi
+    done
+  fi
+
   # Cassandra, Kafka and ZooKeeper run outside the cluster
   if [[ -z "${ARCUS_CASSANDRA_HOST:-}" ]]; then
     prompt ARCUS_CASSANDRA_HOST "Enter Cassandra contact points, comma-separated (e.g. 10.0.0.10,10.0.0.11): "
@@ -461,6 +492,29 @@ function verify_config() {
       echo "  OK:      .config/$file = $(cat "$ARCUS_CONFIGDIR/$file")"
     fi
   done
+
+  # Grafana's admin hosts answer only these addresses (apply fails on a bad one)
+  local sources warning
+  if ! sources=$(_admin_sources); then
+    echo "  ERROR:   .config/admin-allowed-sources: ${sources}"
+    errors=$((errors + 1))
+  elif [[ -z "$sources" ]]; then
+    if [[ -f "$ARCUS_CONFIGDIR/admin-allowed-sources" ]]; then
+      echo "  WARNING: .config/admin-allowed-sources lists no address, so anyone can reach Grafana's login page;"
+    else
+      echo "  WARNING: .config/admin-allowed-sources is not set, so anyone can reach Grafana's login page;"
+    fi
+    echo "           list the public addresses of the networks you use it from (configure asks)"
+    warnings=$((warnings + 1))
+  else
+    echo "  OK:      .config/admin-allowed-sources = ${sources//$'\n'/, }"
+    # What would let in more than the list says, and a Traefik that can't tell
+    # clients apart (checked when the cluster answers)
+    while IFS= read -r warning; do
+      echo "  WARNING: admin-allowed-sources: ${warning}"
+      warnings=$((warnings + 1))
+    done < <(_admin_allowlist_warnings)
+  fi
 
   # Route 53 config (required when cert-solver=dns)
   if [[ "${ARCUS_CERT_SOLVER:-}" == "dns" ]]; then

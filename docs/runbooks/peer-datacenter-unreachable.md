@@ -26,6 +26,10 @@ curl -sSI --resolve <domain>:443:<peer address> https://<domain>/
 ```
 
 From the peer, if you can reach it: `./arcuscmd.sh status` and `./arcuscmd.sh check`.
+Only `GET /api/health` over HTTPS on its admin domain is open to everyone; its Grafana
+answers 403 unless your address is in that datacenter's `.config/admin-allowed-sources`.
+A 403 or 404 from `/api/health` itself is a route missing on the peer, as in
+[Public Endpoint Unreachable](public-endpoint-unreachable.md).
 Its Route 53 health check status is in the AWS console.
 
 ## Fix

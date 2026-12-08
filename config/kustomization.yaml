@@ -22,6 +22,7 @@ resources:
 - service/ivr-callback-server.yaml
 - service/static-service.yaml
 - service/ui-service-ingress.yaml
+- service/admin-ingress.yaml
 - service/ui-service.yaml
 - configmaps/arcus-config.yaml
 - configmaps/cluster-config.yaml

@@ -341,13 +341,27 @@ function connectivity_check() {
     # api-bridge answers 404 at /; /check is its health check
     "https://api.${ARCUS_DOMAIN_NAME}/check"
   )
-  [[ -n "${ARCUS_ADMIN_DOMAIN-}" ]] && domains+=("https://${ARCUS_ADMIN_DOMAIN}")
+  # Grafana on admin.<domain> and a separate admin domain: its health check,
+  # open to everyone like the blackbox probe, and its front page, which answers
+  # 403 to an address not in admin-allowed-sources
+  local admin_hosts=("admin.${ARCUS_DOMAIN_NAME}") admin_host
+  local -A admin_root=()
+  if [[ -n "${ARCUS_ADMIN_DOMAIN-}" && "$ARCUS_ADMIN_DOMAIN" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
+    admin_hosts+=("$ARCUS_ADMIN_DOMAIN")
+  fi
+  for admin_host in "${admin_hosts[@]}"; do
+    domains+=("https://${admin_host}/api/health" "https://${admin_host}/")
+    admin_root["https://${admin_host}/"]=1
+  done
 
   local failed=0
+  local -A seen=()
   echo "DNS Resolution:"
   for url in "${domains[@]}"; do
     local host="${url#https://}"
-    host=${host%%/*}
+    host="${host%%/*}"
+    [[ -z "${seen[$host]-}" ]] || continue
+    seen[$host]=1
     local resolved
     # Under pipefail a missing dig, or getent finding nothing, would exit the script
     resolved=$(dig +short "$host" 2>/dev/null | tail -1) || true
@@ -368,7 +382,7 @@ function connectivity_check() {
   echo "Connectivity Check:"
   for url in "${domains[@]}"; do
     local host="${url#https://}"
-    host=${host%%/*}
+    host="${host%%/*}"
     local status enddate cert_info
     status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$url") || status="000"
     enddate=$(echo | openssl s_client -connect "${host}:443" -servername "$host" 2>/dev/null \
@@ -380,6 +394,12 @@ function connectivity_check() {
     fi
     if [[ "$status" =~ ^[23] ]]; then
       printf "  %-50s %s  [OK]%s\n" "$url" "$status" "$cert_info"
+    elif [[ -n "${admin_root[$url]-}" && "$status" == 403 ]]; then
+      printf "  %-50s %s  [OK] restricted: this address isn't in admin-allowed-sources%s\n" "$url" "$status" "$cert_info"
+    elif [[ -n "${admin_root[$url]-}" && "$status" == 404 ]]; then
+      printf "  %-50s %s  [FAIL] no route (kubectl get ingress; kubectl get middleware admin-allowlist)%s\n" \
+        "$url" "$status" "$cert_info"
+      failed=1
     else
       printf "  %-50s %s  [FAIL]%s\n" "$url" "$status" "$cert_info"
       failed=1

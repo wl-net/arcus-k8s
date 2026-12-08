@@ -1,9 +1,13 @@
+# Grafana on a separate admin domain (.config/admin-domain), with its own
+# certificate. apply fills in the domain and applies this right after
+# admin-ingress.yaml, which creates the admin-allowlist Middleware it names.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: dc-admin-ingress
   annotations:
     cert-manager.io/cluster-issuer: "letsencrypt-production"
+    traefik.ingress.kubernetes.io/router.middlewares: default-admin-allowlist@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
@@ -21,3 +25,22 @@ spec:
   - secretName: dc-admin-production-tls
     hosts:
     - PLACEHOLDER_ADMIN_DOMAIN
+---
+# The health check, open to everyone for GET and HEAD like admin-health in
+# admin-ingress.yaml: the other datacenters probe
+# https://<this admin domain>/api/health. Traefik serves dc-admin-ingress's
+# certificate for it.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dc-admin-health
+  namespace: default
+spec:
+  entryPoints:
+  - websecure
+  routes:
+  - kind: Rule
+    match: Host(`PLACEHOLDER_ADMIN_DOMAIN`) && Path(`/api/health`) && (Method(`GET`) || Method(`HEAD`))
+    services:
+    - name: grafana-service
+      port: 3000
