@@ -15,7 +15,7 @@ there.
 For now the proxy still forwards unlisted hosts, so nothing has failed: the
 alert is the warning that this call would fail once the proxy refuses them.
 The usual causes are a provider moving its API to a new hostname, a feature
-newly turned on (a different email provider, SmartyStreets, push), or a
+newly turned on (a different email provider, push), or a
 client that shouldn't be calling out at all.
 
 The alert names the host (`destination`) but not who called it; the log

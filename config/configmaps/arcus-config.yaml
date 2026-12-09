@@ -29,6 +29,8 @@ data:
   CORS_ORIGINS: https://arcussmarthome.com, wss://client.arcussmarthome.com:443, https://client.arcussmarthome.com, https://localdev.arcus.wl-net.net:8443
   PARTITION_COUNT: "128"
   DEFAULT_SERVICE_LEVEL: "premium_free"
+  # Nothing reads this since 2026.11.2; older platform-services Deployments require it,
+  # so remove it with CASSANDRA_KEYSPACE once every datacenter has applied without it
   ADDRESS_VALIDATOR: "noop"
   EMAIL_SENDEREMAIL: arcus@arcussmarthome.com
   EMAIL_REPLYTO: arcus@arcussmarthome.com

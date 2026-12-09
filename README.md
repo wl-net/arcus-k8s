@@ -34,9 +34,7 @@ Arcus needs a Cassandra cluster, Kafka and ZooKeeper running outside Kubernetes.
 
 The host that runs `arcuscmd.sh` needs `curl`, `git`, `openssl`, `sudo`, `flock` (util-linux) and `python3` with PyYAML (`python3-yaml` on Debian and Ubuntu; `apply` runs `python3 -I`, which doesn't see a `pip install --user` copy); `setup` checks for them. `apply` uses PyYAML to find the generated ConfigMaps and Secrets it may delete, and `validate` to check the manifests.
 
-In order to create an account, you will need to have a SmartyStreets account (for address verification).
-
-Notifications use Twilio for voice calls and Mailgun for email. `./arcuscmd.sh configure` asks for the Twilio, Mailgun and SmartyStreets credentials and leaves an empty placeholder in `secret/` for any you skip, so `apply` still starts every service; run `configure` again later to fill them in. Email is disabled until `NOTIFICATIONSERVICE_SENDER_EMAIL` is `mailgun` in `overlays/<overlay>-local/arcus-config-tunable.yaml`. APNS and GCM support is disabled by default and must be configured if desired; APNS also needs its certificate in `secret/apns.pfx`. Typically this also requires that you distribute and side-load the app onto your device.
+Notifications use Twilio for voice calls and Mailgun for email. `./arcuscmd.sh configure` asks for the Twilio and Mailgun credentials and leaves an empty placeholder in `secret/` for any you skip, so `apply` still starts every service; run `configure` again later to fill them in. Email is disabled until `NOTIFICATIONSERVICE_SENDER_EMAIL` is `mailgun` in `overlays/<overlay>-local/arcus-config-tunable.yaml`. APNS and GCM support is disabled by default and must be configured if desired; APNS also needs its certificate in `secret/apns.pfx`. Typically this also requires that you distribute and side-load the app onto your device.
 
 # Keeping Up to Date
 
@@ -221,7 +219,7 @@ The only critical persistent system is Cassandra. It runs outside Kubernetes, so
 
 The first time you setup Arcus, new secrets will be stored in the secrets directory. Once you have completed `./arcuscmd.sh setup`, feel free to adjust any of these secrets to your needs, and further uses of the setup tools in `./arcuscmd.sh` will not cause you to lose your secrets.
 
-`./arcuscmd.sh verifyconfig` lists every secret that is missing, which keeps the services that read it from starting, and every one that still holds a placeholder.
+`./arcuscmd.sh verifyconfig` lists every secret that is missing, which keeps the services that read it from starting, and every one that still holds a placeholder. It also names any of the retired SmartyStreets keys that still holds a credential: 2026.11.2 and later don't read them, so replace each with the placeholder it gives and run `apply`, but keep the files, which older versions require.
 
 ### Node configuration
 

@@ -59,16 +59,6 @@ spec:
             secretKeyRef:
               key: questions.aes.secret
               name: shared
-        - name: SMARTY_AUTH_ID
-          valueFrom:
-            secretKeyRef:
-              key: smarty.auth.id
-              name: shared
-        - name: SMARTY_AUTH_TOKEN
-          valueFrom:
-            secretKeyRef:
-              key: smarty.auth.token
-              name: shared
         - name: BILLING_PUBLIC_API_KEY
           valueFrom:
             secretKeyRef:

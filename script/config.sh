@@ -14,8 +14,6 @@ SHARED_SECRETS_GENERATED=(
   questions.aes.secret
   grafana.renderer.token
   grafana.admin.password
-  smarty.auth.id
-  smarty.auth.token
   tls.server.truststore.password
   apns.pkcs12.password
 )
@@ -23,13 +21,24 @@ SHARED_SECRETS_GENERATED=(
 # placeholder for each one the operator skips, so the services still start; what
 # the credential is for doesn't work until it is filled in.
 SHARED_SECRETS_EXTERNAL=(
-  smartystreets.authid
-  smartystreets.authtoken
   email.provider.apikey
   email.provider.domain
   twilio.account.auth
   twilio.account.sid
   twilio.account.from
+)
+# Keys no manifest reads any more. Versions from before they were retired still
+# require them (a rollback, or kubectl rollout undo to an older revision, doesn't
+# start without them), so their files stay in secret/, holding 12345, which no
+# version's verifyconfig counts as an error (deploy refuses on one), or left empty
+# by configure as a skipped credential. apply copies every file there into the
+# shared Secret, so verifyconfig warns while one holds anything else.
+# SmartyStreets (address verification): 2026.11.2 and later don't read them.
+RETIRED_SECRETS=(
+  smarty.auth.id
+  smarty.auth.token
+  smartystreets.authid
+  smartystreets.authtoken
 )
 
 function configure() {
@@ -279,16 +288,6 @@ function configure() {
   ensure_grafana_renderer_token
   ensure_grafana_admin_password
 
-  if [[ ! -e secret/smarty.auth.id ]]; then
-    echo "Setting up default secret for smarty.auth.id"
-    echo -n "12345" > secret/smarty.auth.id
-  fi
-
-  if [[ ! -e secret/smarty.auth.token ]]; then
-    echo "Setting up default secret for smarty.auth.token"
-    echo -n "12345" > secret/smarty.auth.token
-  fi
-
   if [[ ! -e secret/tls.server.truststore.password ]]; then
     echo "Using *KNOWN DEFAULT* secret for tls.server.truststore.password"
     # note: the utility of truststore and keystore passwords is quesitonable.
@@ -301,18 +300,17 @@ function configure() {
     echo -n "8EFJhxm7aRs2hmmKwVuM9RPSwhNCtMpC" > secret/apns.pkcs12.password
   fi
 
-  local authid authtoken apikey mailgun_domain twilio_auth twilio_sid twilio_from skip_creds
+  local apikey mailgun_domain twilio_auth twilio_sid twilio_from skip_creds
 
   # Check if any external credentials still need configuration. An empty file is
   # a placeholder from a skipped run, so it is asked for again.
-  local needs_smarty=0 needs_mailgun=0 needs_twilio=0
-  [[ ! -s secret/smartystreets.authid || ! -s secret/smartystreets.authtoken ]] && needs_smarty=1
+  local needs_mailgun=0 needs_twilio=0
   [[ ! -s secret/email.provider.apikey || ! -s secret/email.provider.domain ]] && needs_mailgun=1
   [[ ! -s secret/twilio.account.auth || ! -s secret/twilio.account.sid || ! -s secret/twilio.account.from ]] && needs_twilio=1
 
-  if [[ $((needs_smarty + needs_mailgun + needs_twilio)) -gt 0 ]]; then
+  if [[ $((needs_mailgun + needs_twilio)) -gt 0 ]]; then
     echo ""
-    echo "Arcus uses external services for address verification, email, and phone calls."
+    echo "Arcus uses external services for email and phone calls."
     echo "You can configure these now, or skip and come back later with './arcuscmd.sh configure'."
     echo "Anything skipped is left as an empty placeholder, so apply still starts every service."
     # End of input (a non-interactive run) answers no rather than stopping configure
@@ -322,22 +320,6 @@ function configure() {
   fi
 
   if [[ "$skip_creds" == "yes" ]]; then
-    if [[ $needs_smarty -eq 1 ]]; then
-      echo ""
-      echo "SmartyStreets credentials, for address verification (https://smartystreets.com/)."
-      echo "Create secret keys — these are only used on the server, never exposed to users."
-
-      if [[ ! -s secret/smartystreets.authid ]]; then
-        prompt_secret authid "Please enter your smartystreets authid:"
-        echo -n "$authid" > secret/smartystreets.authid
-      fi
-
-      if [[ ! -s secret/smartystreets.authtoken ]]; then
-        prompt_secret authtoken "Please enter your smartystreets authtoken:"
-        echo -n "$authtoken" > secret/smartystreets.authtoken
-      fi
-    fi
-
     if [[ $needs_mailgun -eq 1 ]]; then
       echo ""
       echo "Mailgun sends email notifications (https://www.mailgun.com/). Email stays off until"
@@ -622,7 +604,6 @@ function verify_config() {
         errors=$((errors + 1))
       else
         case "$s" in
-          smartystreets.*) echo "  WARNING: secret/$s is an empty placeholder (no SmartyStreets credentials given)" ;;
           email.provider.*)
             if [[ "$email_sender" == noop ]]; then
               echo "  WARNING: secret/$s is an empty placeholder (email is off: NOTIFICATIONSERVICE_SENDER_EMAIL is noop)"
@@ -663,9 +644,15 @@ function verify_config() {
   fi
 
   # Warn about placeholder secrets
-  for s in smarty.auth.id smarty.auth.token billing.api.key billing.public.api.key; do
+  for s in billing.api.key billing.public.api.key; do
     if [[ -f "secret/$s" ]] && [[ "$(cat "secret/$s")" == "12345" ]]; then
       echo "  WARNING: secret/$s still has the default placeholder value"
+      warnings=$((warnings + 1))
+    fi
+  done
+  for s in "${RETIRED_SECRETS[@]}"; do
+    if [[ -s "secret/$s" ]] && [[ "$(cat "secret/$s")" != 12345 ]]; then
+      echo "  WARNING: secret/$s holds a value nothing reads; replace it with a placeholder ('printf 12345 > secret/$s'), then apply. Keep the file: older versions require it"
       warnings=$((warnings + 1))
     fi
   done

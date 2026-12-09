@@ -53,16 +53,6 @@ spec:
             secretKeyRef:
               key: questions.aes.secret
               name: shared
-        - name: SMARTYSTREETS_AUTHID
-          valueFrom:
-            secretKeyRef:
-              key: smartystreets.authid
-              name: shared
-        - name: SMARTYSTREETS_AUTHTOKEN
-          valueFrom:
-            secretKeyRef:
-              key: smartystreets.authtoken
-              name: shared
         - name: REDIRECT_BASE_URL
           valueFrom:
             configMapKeyRef:
@@ -72,11 +62,6 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: INVOICE_URL
-              name: arcus-config
-        - name: PLATFORM_ADDRESS_VALIDATOR
-          valueFrom:
-            configMapKeyRef:
-              key: ADDRESS_VALIDATOR
               name: arcus-config
         - name: DEFAULT_SERVICE_LEVEL
           valueFrom:

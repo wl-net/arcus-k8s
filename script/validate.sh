@@ -258,7 +258,8 @@ function _validate_schema_jobs() {
 # projected volume's secret source, without optional: true) doesn't start. So
 # every key a manifest requires must be one configure creates and verifyconfig
 # checks (SHARED_SECRETS_* in config.sh), and every key listed there must still
-# be read by a manifest.
+# be read by a manifest. A key in RETIRED_SECRETS must be in neither: no manifest
+# reads it, optional or not, and configure doesn't create it.
 function _validate_shared_secret_keys() {
   local rendered output
   if ! rendered=$($KUBECTL kustomize config 2>/dev/null); then
@@ -267,16 +268,17 @@ function _validate_shared_secret_keys() {
   fi
   # grafana.yaml isn't in config/kustomization.yaml: apply copies it into the overlay
   if output=$(python3 - <(printf '%s\n' "$rendered") "$ROOT/config/stateful/grafana.yaml" \
-      "${SHARED_SECRETS_GENERATED[*]} ${SHARED_SECRETS_EXTERNAL[*]}" 2>&1 <<'PY'
+      "${SHARED_SECRETS_GENERATED[*]} ${SHARED_SECRETS_EXTERNAL[*]}" "${RETIRED_SECRETS[*]}" 2>&1 <<'PY'
 import sys, yaml
 listed = set(sys.argv[3].split())
-required, optional = {}, set()
+retired = set(sys.argv[4].split())
+required, optional = {}, {}
 def walk(o, src):
     if isinstance(o, dict):
         ref = o.get("secretKeyRef")
         if isinstance(ref, dict) and ref.get("name") == "shared":
             if ref.get("optional"):
-                optional.add(ref["key"])
+                optional.setdefault(ref["key"], set()).add(src)
             else:
                 required.setdefault(ref["key"], set()).add(src)
         # a secret volume names it secretName, a projected volume's source name
@@ -284,7 +286,7 @@ def walk(o, src):
         if isinstance(vol, dict) and vol.get("secretName", vol.get("name")) == "shared":
             for item in vol.get("items") or []:
                 if vol.get("optional"):
-                    optional.add(item["key"])
+                    optional.setdefault(item["key"], set()).add(src)
                 else:
                     required.setdefault(item["key"], set()).add(src)
         for v in o.values():
@@ -297,15 +299,20 @@ for f in sys.argv[1:3]:
         if isinstance(doc, dict):
             walk(doc, f"{doc.get('kind')}/{doc.get('metadata', {}).get('name')}")
 problems = []
-for key in sorted(set(required) - listed):
+for key in sorted(retired & (set(required) | set(optional))):
+    srcs = required.get(key, set()) | optional.get(key, set())
+    problems.append(f"{key}: retired (RETIRED_SECRETS in script/config.sh), but {', '.join(sorted(srcs))} reads it")
+for key in sorted(retired & listed):
+    problems.append(f"{key}: in both RETIRED_SECRETS and SHARED_SECRETS_* in script/config.sh")
+for key in sorted(set(required) - listed - retired):
     problems.append(f"{key}: required by {', '.join(sorted(required[key]))}, but configure doesn't create it; "
                     "add it to SHARED_SECRETS_GENERATED (and generate it in configure) or SHARED_SECRETS_EXTERNAL "
                     "in script/config.sh, or make the reference optional: true")
-for key in sorted(listed - set(required) - optional):
+for key in sorted(listed - set(required) - set(optional)):
     problems.append(f"{key}: listed in script/config.sh's SHARED_SECRETS_*, but no manifest in config/ reads it")
 for p in problems:
     print(p)
-only_optional = sorted(optional - set(required))
+only_optional = sorted(set(optional) - set(required))
 print(f"{len(required)} required keys" + (f"; optional: {', '.join(only_optional)}" if only_optional else ""))
 sys.exit(1 if problems else 0)
 PY
