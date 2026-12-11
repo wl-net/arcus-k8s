@@ -1186,8 +1186,13 @@ function apply() {
   while IFS= read -r warning; do
     echo "Warning: .config/admin-allowed-sources: ${warning}"
   done < <(_admin_allowlist_warnings)
-  while IFS= read -r warning; do
-    echo "Warning: ${warning}"
+  local level message
+  while IFS=$'\t' read -r level message; do
+    if [[ "$level" == note ]]; then
+      echo "Note: ${message}"
+    else
+      echo "Warning: ${message}"
+    fi
   done < <(_cluster_tunable_warnings)
 }
 

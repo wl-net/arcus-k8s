@@ -1,7 +1,8 @@
 #!/bin/bash
 # Tests _cluster_tunable_warnings (script/config.sh), which verifyconfig and apply
-# print: one warning for each cluster-membership key a node's -local cluster
-# tunable sets, and none for the committed template or before the first apply.
+# print: a warning, or a note for one that changes nothing, for each
+# cluster-membership key a node's -local cluster tunable sets, and nothing for
+# the committed template or before the first apply.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
@@ -25,16 +26,24 @@ function tunable() {
   cat > "$TUNABLE"
 }
 
-check "nothing before the first apply" "" "$(_cluster_tunable_warnings)"
+# Each line as "level: message"
+function findings() {
+  local level message
+  while IFS=$'\t' read -r level message; do
+    echo "${level}: ${message}"
+  done < <(_cluster_tunable_warnings)
+}
+
+check "nothing before the first apply" "" "$(findings)"
 
 tunable < "$ROOT/overlays/local-production/cluster-config-tunable.yaml"
-check "nothing for the committed template" "" "$(_cluster_tunable_warnings)"
+check "nothing for the committed template" "" "$(findings)"
 
 # As the template had it before it dropped the key, with a CR line ending
 printf '%s\r\n' "data:" "  CLUSTER_SERVICE_DAO: cassandra" "  CASSANDRA_KEYSPACE: dev" | tunable
 check "the old template's cassandra" \
-  "$TUNABLE sets CLUSTER_SERVICE_DAO: cassandra, so this node's services claim their cluster ids outside the ZooKeeper the other datacenters use, and two copies of a service can work on the same places; $STEPS" \
-  "$(_cluster_tunable_warnings)"
+  "warning: $TUNABLE sets CLUSTER_SERVICE_DAO: cassandra, so this node's services claim their cluster ids outside the ZooKeeper the other datacenters use, and two copies of a service can work on the same places; $STEPS" \
+  "$(findings)"
 
 tunable <<'EOF'
 data:
@@ -44,10 +53,55 @@ data:
   CLUSTER_ZK_TIMEOUT: "30000"
 EOF
 check "the same values as config/ and .config/, and a timeout" \
-  "$TUNABLE sets CLUSTER_SERVICE_DAO: zookeeper, which config/ already sets; delete the line so config/ decides (no restart needed)
-$TUNABLE sets CLUSTER_ZK_HOST to .config/zookeeper-host's value; delete the line so .config/ decides (no restart needed)
-$TUNABLE sets CLUSTER_ZK_TIMEOUT: 30000 for this node only; delete the line unless it needs its own, so config/configmaps/cluster-config.yaml decides" \
-  "$(_cluster_tunable_warnings)"
+  "note: $TUNABLE sets CLUSTER_SERVICE_DAO: zookeeper, which config/ already sets; delete the line so config/ decides (no restart needed)
+note: $TUNABLE sets CLUSTER_ZK_HOST to .config/zookeeper-host's value; delete the line so .config/ decides (no restart needed)
+warning: $TUNABLE sets CLUSTER_ZK_TIMEOUT: 30000 for this node only; delete the line unless it needs its own, so config/configmaps/cluster-config.yaml decides" \
+  "$(findings)"
+
+tunable <<'EOF'
+data:
+  "CLUSTER_SERVICE_DAO": cassandra
+  'cluster_zk_pathPrefix' : '/dc2'
+  "CASSANDRA_KEYSPACE": dev
+EOF
+check "quoted keys" \
+  "warning: $TUNABLE sets CLUSTER_SERVICE_DAO: cassandra, so this node's services claim their cluster ids outside the ZooKeeper the other datacenters use, and two copies of a service can work on the same places; $STEPS
+warning: $TUNABLE sets cluster_zk_pathPrefix: /dc2, so this node's services claim their cluster ids apart from the other datacenters'; $STEPS" \
+  "$(findings)"
+
+# Only cluster, zk and pathPrefix in exactly that case reach cluster.zk.pathPrefix
+tunable <<'EOF'
+data:
+  cluster_zk_pathPrefix: /arcus
+  cluster.zk.pathPrefix: "/arcus/"
+  CLUSTER_ZK_pathPrefix: /dc2
+  cluster_zk_pathprefix: /dc2
+EOF
+check "the default path prefix, and spellings no service reads" \
+  "note: $TUNABLE sets cluster_zk_pathPrefix: /arcus, the default; delete the line (no restart needed)
+note: $TUNABLE sets cluster.zk.pathPrefix: /arcus/, the default; delete the line (no restart needed)
+warning: $TUNABLE sets CLUSTER_ZK_pathPrefix, which no service reads (the key is cluster_zk_pathPrefix, case as written); delete the line
+warning: $TUNABLE sets cluster_zk_pathprefix, which no service reads (the key is cluster_zk_pathPrefix, case as written); delete the line" \
+  "$(findings)"
+
+# The tunable is a strategic merge patch: nothing, null or ~ deletes the key
+# from cluster-config, so the services fall back to their built-in default. A
+# quoted empty string is a value.
+tunable <<'EOF'
+data:
+  CLUSTER_SERVICE_DAO:
+  "CLUSTER_ZK_HOST": null
+  CLUSTER_ZK_TIMEOUT: ~  # use the default
+  cluster_zk_pathPrefix:   # use the default
+  CLUSTER_ZK_PORT: ""
+EOF
+check "null and empty values" \
+  "warning: $TUNABLE sets CLUSTER_SERVICE_DAO to null, which deletes config/'s zookeeper from cluster-config, so the services use their built-in default, Cassandra in images from before it became ZooKeeper; $STEPS
+warning: $TUNABLE sets CLUSTER_ZK_HOST to null, which deletes .config/zookeeper-host's value from cluster-config, so the services connect to their built-in default instead (zookeeper.eyeris:2181, or nothing in older images); $STEPS
+warning: $TUNABLE sets CLUSTER_ZK_TIMEOUT to null, which deletes it from cluster-config, so the services use their built-in default; delete the line so config/configmaps/cluster-config.yaml decides
+note: $TUNABLE sets cluster_zk_pathPrefix to null, which leaves the services on the default /arcus; delete the line (no restart needed)
+warning: $TUNABLE sets CLUSTER_ZK_PORT: \"\" for this node only; delete the line unless it needs its own, so config/configmaps/cluster-config.yaml decides" \
+  "$(findings)"
 
 # The legacy .yml name apply still migrates, keys that move the claims
 rm "$TUNABLE"
@@ -60,9 +114,9 @@ data:
   CASSANDRA_CONTACTPOINTS: 192.0.2.10
 EOF
 check "another ensemble and path prefixes, in the legacy .yml" \
-  "$TUNABLE sets CLUSTER_ZK_HOST: 192.0.2.13:2181, overriding .config/zookeeper-host (zk1:2181,zk2:2181,zk3:2181); if they name different ensembles, the claims move, so $STEPS
-$TUNABLE sets cluster_zk_pathPrefix: /dc2, so this node's services claim their cluster ids apart from the other datacenters'; $STEPS
-$TUNABLE sets CLUSTER_ZK_PATHPREFIX, which no service reads (the key is cluster_zk_pathPrefix, case as written); delete the line" \
-  "$(_cluster_tunable_warnings)"
+  "warning: $TUNABLE sets CLUSTER_ZK_HOST: 192.0.2.13:2181, overriding .config/zookeeper-host (zk1:2181,zk2:2181,zk3:2181); if they name different ensembles, the claims move, so $STEPS
+warning: $TUNABLE sets cluster_zk_pathPrefix: /dc2, so this node's services claim their cluster ids apart from the other datacenters'; $STEPS
+warning: $TUNABLE sets CLUSTER_ZK_PATHPREFIX, which no service reads (the key is cluster_zk_pathPrefix, case as written); delete the line" \
+  "$(findings)"
 
 finish
