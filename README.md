@@ -263,6 +263,24 @@ You can also write the files directly:
 
 This node's own Arcus settings go in `overlays/<overlay>-local/arcus-config-tunable.yaml` and `cluster-config-tunable.yaml`, which start as copies of the committed overlay's and which `apply` keeps. Everything else `apply` deploys from `overlays/<overlay>-local/` it writes again on every run (from the committed overlay, `config/`, `.config/` and, for the lockdown patch, the live bridges), so edits there are lost. The only change `apply` makes to them is in the cluster tunable: with `.config/cassandra-dc`, `cassandra-history-dc` or `kafka-client-rack` set, it replaces the values of the keys they belong to (see the table above), and it adds none that is missing.
 
+### Cluster membership
+
+Each Arcus service claims a cluster id when it starts, and the id decides which places it works on. `config/configmaps/cluster-config.yaml` keeps the claims in ZooKeeper for every node: `CLUSTER_SERVICE_DAO: zookeeper`, `CLUSTER_ZK_HOST` from `.config/zookeeper-host`, and `CLUSTER_ZK_TIMEOUT`. A node's cluster tunable overrides them. Nodes set up before the committed template stopped setting `CLUSTER_SERVICE_DAO: cassandra` still have it in theirs, so their services claim ids in Cassandra, where the other datacenters' copies don't look, and two copies of a service can work on the same places at once. `verifyconfig` and `apply` warn about every `CLUSTER_SERVICE_DAO` and `CLUSTER_ZK_*` key in the tunable.
+
+Changing where the claims go (the backend, the ensemble or `cluster_zk_pathPrefix`) needs every service stopped first. `cluster-config` isn't a generated ConfigMap, so `apply` doesn't restart anything when it changes, and the restarts that pick it up later start each new pod before the old one has gone: `deploy` (`maxSurge: 1`, `maxUnavailable: 0`), `killallpods` and draining the node all do. A pod on the old setting and one on the new don't see each other's claims. So:
+
+1. Delete the keys from `overlays/<overlay>-local/cluster-config-tunable.yaml`, or change them.
+2. Stop every Arcus service on this node, and wait until none of its pods is left:
+
+   ```
+   kubectl scale deployment --replicas=0 api-bridge client-bridge driver-services history-service hub-bridge ivr-callback-server notification-services platform-services rule-service scheduler-service subsystem-service
+   kubectl get pods -l 'app in (api-bridge,client-bridge,driver-services,history-service,hub-bridge,ivr-callback-server,notification-services,platform-services,rule-service,scheduler-service,subsystem-service)'
+   ```
+
+3. Run `./arcuscmd.sh apply`. It brings each service back at the replica count in `config/deployments/`, with the new settings.
+
+The node's services are down from step 2 until they have started again.
+
 ## Starting over
 
 To completely remove k3s and all cluster data:

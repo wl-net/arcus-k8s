@@ -386,6 +386,62 @@ function _arcus_config_value() {
   done
 }
 
+# One line for each cluster-membership key this node's -local cluster tunable
+# sets, for verifyconfig and apply to print as warnings. config/configmaps/
+# cluster-config.yaml sets CLUSTER_SERVICE_DAO (zookeeper) and the CLUSTER_ZK_*
+# keys for every node, CLUSTER_ZK_HOST from .config/zookeeper-host, and the
+# tunable overrides them. Nodes set up before the committed template dropped
+# CLUSTER_SERVICE_DAO: cassandra still carry it, so their services claim their
+# cluster ids where the other datacenters' don't look. A key that moves the
+# claims is only safe to change with every service stopped (README.md, Cluster
+# membership). Prints nothing before the first apply, or with no such key.
+function _cluster_tunable_warnings() {
+  local tunable="overlays/${ARCUS_OVERLAY_NAME}-local/cluster-config-tunable.yaml"
+  [[ -f "$tunable" ]] || tunable="${tunable%.yaml}.yml"
+  [[ -f "$tunable" ]] || return 0
+  local procedure="delete the line, then stop every Arcus service on this node before apply starts them again (README.md, Cluster membership)"
+  local name key value
+  # name is the key upper-cased with _ for ., so CLUSTER_ZK_HOST, cluster_zk_host
+  # and cluster.zk.host, which all reach the services as cluster.zk.host, match
+  while IFS=$'\t' read -r name key value; do
+    case "$name" in
+      CLUSTER_SERVICE_DAO)
+        if [[ "$value" == zookeeper ]]; then
+          echo "$tunable sets ${key}: zookeeper, which config/ already sets; delete the line so config/ decides (no restart needed)"
+        else
+          echo "$tunable sets ${key}: ${value}, so this node's services claim their cluster ids outside the ZooKeeper the other datacenters use, and two copies of a service can work on the same places; ${procedure}"
+        fi ;;
+      CLUSTER_ZK_HOST)
+        if [[ "$value" == "${ARCUS_ZOOKEEPER_HOST-}" ]]; then
+          echo "$tunable sets ${key} to .config/zookeeper-host's value; delete the line so .config/ decides (no restart needed)"
+        else
+          echo "$tunable sets ${key}: ${value}, overriding .config/zookeeper-host (${ARCUS_ZOOKEEPER_HOST:-not set}); if they name different ensembles, the claims move, so ${procedure}"
+        fi ;;
+      CLUSTER_ZK_PATHPREFIX)
+        # The services read cluster.zk.pathPrefix with that case, which only
+        # cluster_zk_pathPrefix reaches; CLUSTER_ZK_PATHPREFIX does nothing
+        if [[ "${key##*[._]}" == pathPrefix ]]; then
+          echo "$tunable sets ${key}: ${value}, so this node's services claim their cluster ids apart from the other datacenters'; ${procedure}"
+        else
+          echo "$tunable sets ${key}, which no service reads (the key is cluster_zk_pathPrefix, case as written); delete the line"
+        fi ;;
+      *)
+        echo "$tunable sets ${key}: ${value} for this node only; delete the line unless it needs its own, so config/configmaps/cluster-config.yaml decides" ;;
+    esac
+  done < <(awk '
+    { sub(/\r$/, "") }
+    /^[ \t]+[A-Za-z0-9_.]+[ \t]*:/ {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      key = line; sub(/[ \t]*:.*$/, "", key)
+      name = toupper(key); gsub(/[._]+/, "_", name)
+      if (name !~ /^(CLUSTER_SERVICE_DAO|CLUSTER_ZK_[A-Z0-9_]+)$/) next
+      value = line; sub(/^[^:]*:[ \t]*/, "", value); sub(/[ \t]+#.*$/, "", value)
+      gsub(/["\047]/, "", value); sub(/[ \t]+$/, "", value)
+      print name "\t" key "\t" value
+    }' "$tunable")
+}
+
 # Shared token between Grafana and grafana-image-renderer. Grafana refuses to
 # start with the default renderer token, so generate one if it is missing.
 # Called from apply too, so existing nodes pick it up without re-running configure.
@@ -570,6 +626,12 @@ function verify_config() {
   esac
   apns_sender=$(_arcus_config_value NOTIFICATIONSERVICE_SENDER_APNS)
   apns_sender=${apns_sender:-default}
+
+  # Where the services claim their cluster ids, as this node's tunable overrides it
+  while IFS= read -r warning; do
+    echo "  WARNING: ${warning}"
+    warnings=$((warnings + 1))
+  done < <(_cluster_tunable_warnings)
 
   echo
 
