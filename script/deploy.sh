@@ -1186,6 +1186,14 @@ function apply() {
   while IFS= read -r warning; do
     echo "Warning: .config/admin-allowed-sources: ${warning}"
   done < <(_admin_allowlist_warnings)
+  local level message
+  while IFS=$'\t' read -r level message; do
+    if [[ "$level" == note ]]; then
+      echo "Note: ${message}"
+    else
+      echo "Warning: ${message}"
+    fi
+  done < <(_cluster_tunable_warnings)
 }
 
 # Move deployment $1 onto image tag $2 if one is given, or restart it, and wait

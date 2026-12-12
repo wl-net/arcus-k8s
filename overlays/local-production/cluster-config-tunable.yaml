@@ -6,7 +6,6 @@ metadata:
   name: cluster-config
   namespace: default
 data:
-  CLUSTER_SERVICE_DAO: cassandra
   CASSANDRA_KEYSPACE: dev
   CASSANDRA_LOADBALANCINGPOLICY: roundrobin
   CASSANDRA_LOCAL_DATACENTER: 'datacenter1'

@@ -386,6 +386,91 @@ function _arcus_config_value() {
   done
 }
 
+# One line for each cluster-membership key this node's -local cluster tunable
+# sets, as "warning<TAB>message" or, for a key that changes nothing (it gives
+# the value the services get without it), "note<TAB>message", for verifyconfig
+# and apply to print. config/configmaps/cluster-config.yaml sets
+# CLUSTER_SERVICE_DAO (zookeeper) and the CLUSTER_ZK_* keys for every node,
+# CLUSTER_ZK_HOST from .config/zookeeper-host, and the tunable overrides them.
+# Nodes set up before the committed template dropped CLUSTER_SERVICE_DAO:
+# cassandra still carry it, so their services claim their cluster ids where the
+# other datacenters' don't look. A key that moves the claims is only safe to
+# change with every service stopped (README.md, Cluster membership). A key with
+# no value, null or ~ doesn't override config/: the tunable is a strategic
+# merge patch, so it deletes the key from cluster-config, and the services use
+# their built-in default. Prints nothing before the first apply, or with no
+# such key.
+function _cluster_tunable_warnings() {
+  local tunable="overlays/${ARCUS_OVERLAY_NAME}-local/cluster-config-tunable.yaml"
+  [[ -f "$tunable" ]] || tunable="${tunable%.yaml}.yml"
+  [[ -f "$tunable" ]] || return 0
+  local procedure="delete the line, then stop every Arcus service on this node before apply starts them again (README.md, Cluster membership)"
+  local name key state value level message
+  # name is the key upper-cased with _ for ., so CLUSTER_ZK_HOST, cluster_zk_host
+  # and cluster.zk.host, which all reach the services as cluster.zk.host, match;
+  # state is null or set
+  while IFS=$'\t' read -r name key state value; do
+    level=warning
+    [[ "$state" == null || -n "$value" ]] || value='""'
+    case "$name" in
+      CLUSTER_SERVICE_DAO)
+        if [[ "$state" == null ]]; then
+          message="$tunable sets ${key} to null, which deletes config/'s zookeeper from cluster-config, so the services use their built-in default, Cassandra in images from before it became ZooKeeper; ${procedure}"
+        elif [[ "$value" == zookeeper ]]; then
+          level=note
+          message="$tunable sets ${key}: zookeeper, which config/ already sets; delete the line so config/ decides (no restart needed)"
+        else
+          message="$tunable sets ${key}: ${value}, so this node's services claim their cluster ids outside the ZooKeeper the other datacenters use, and two copies of a service can work on the same places; ${procedure}"
+        fi ;;
+      CLUSTER_ZK_HOST)
+        if [[ "$state" == null ]]; then
+          message="$tunable sets ${key} to null, which deletes .config/zookeeper-host's value from cluster-config, so the services connect to their built-in default instead (zookeeper.eyeris:2181, or nothing in older images); ${procedure}"
+        elif [[ "$value" == "${ARCUS_ZOOKEEPER_HOST-}" ]]; then
+          level=note
+          message="$tunable sets ${key} to .config/zookeeper-host's value; delete the line so .config/ decides (no restart needed)"
+        else
+          message="$tunable sets ${key}: ${value}, overriding .config/zookeeper-host (${ARCUS_ZOOKEEPER_HOST:-not set}); if they name different ensembles, the claims move, so ${procedure}"
+        fi ;;
+      CLUSTER_ZK_PATHPREFIX)
+        # The services read cluster.zk.pathPrefix with that case, which only
+        # cluster_zk_pathPrefix (or cluster.zk.pathPrefix) reaches. config/
+        # doesn't set it, so the services use /arcus without it
+        if [[ ! "$key" =~ ^cluster[._]+zk[._]+pathPrefix$ ]]; then
+          message="$tunable sets ${key}, which no service reads (the key is cluster_zk_pathPrefix, case as written); delete the line"
+        elif [[ "$state" == null ]]; then
+          level=note
+          message="$tunable sets ${key} to null, which leaves the services on the default /arcus; delete the line (no restart needed)"
+        elif [[ "${value%/}" == /arcus ]]; then
+          level=note
+          message="$tunable sets ${key}: ${value}, the default; delete the line (no restart needed)"
+        else
+          message="$tunable sets ${key}: ${value}, so this node's services claim their cluster ids apart from the other datacenters'; ${procedure}"
+        fi ;;
+      *)
+        if [[ "$state" == null ]]; then
+          message="$tunable sets ${key} to null, which deletes it from cluster-config, so the services use their built-in default; delete the line so config/configmaps/cluster-config.yaml decides"
+        else
+          message="$tunable sets ${key}: ${value} for this node only; delete the line unless it needs its own, so config/configmaps/cluster-config.yaml decides"
+        fi ;;
+    esac
+    printf '%s\t%s\n' "$level" "$message"
+  done < <(awk '
+    { sub(/\r$/, "") }
+    /^[ \t]+("[A-Za-z0-9_.]+"|\047[A-Za-z0-9_.]+\047|[A-Za-z0-9_.]+)[ \t]*:/ {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      key = line; sub(/[ \t]*:.*$/, "", key); gsub(/["\047]/, "", key)
+      name = toupper(key); gsub(/[._]+/, "_", name)
+      if (name !~ /^(CLUSTER_SERVICE_DAO|CLUSTER_ZK_[A-Z0-9_]+)$/) next
+      value = line; sub(/^[^:]*:[ \t]*/, "", value)
+      if (value ~ /^#/) value = ""
+      sub(/[ \t]+#.*$/, "", value); sub(/[ \t]+$/, "", value)
+      state = (value ~ /^(null|Null|NULL|~)?$/) ? "null" : "set"
+      gsub(/["\047]/, "", value)
+      print name "\t" key "\t" state "\t" value
+    }' "$tunable")
+}
+
 # Shared token between Grafana and grafana-image-renderer. Grafana refuses to
 # start with the default renderer token, so generate one if it is missing.
 # Called from apply too, so existing nodes pick it up without re-running configure.
@@ -570,6 +655,17 @@ function verify_config() {
   esac
   apns_sender=$(_arcus_config_value NOTIFICATIONSERVICE_SENDER_APNS)
   apns_sender=${apns_sender:-default}
+
+  # Where the services claim their cluster ids, as this node's tunable overrides it
+  local level message
+  while IFS=$'\t' read -r level message; do
+    if [[ "$level" == note ]]; then
+      echo "  NOTE:    ${message}"
+    else
+      echo "  WARNING: ${message}"
+      warnings=$((warnings + 1))
+    fi
+  done < <(_cluster_tunable_warnings)
 
   echo
 
