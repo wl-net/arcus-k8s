@@ -185,7 +185,7 @@ spec:
         app: grafana-renderer
     spec:
       containers:
-      - image: grafana/grafana-image-renderer:v5.12.12
+      - image: grafana/grafana-image-renderer:v5.12.13
         imagePullPolicy: IfNotPresent
         name: grafana-renderer
         securityContext:
