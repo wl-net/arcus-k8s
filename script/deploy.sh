@@ -329,19 +329,21 @@ function _configured_tag() {
   ' "$ROOT/config/kustomization.yaml"
 }
 
-# True if $1 is a release tag: numbers joined by dots, optionally followed by a
-# build suffix (2026.11.4, 2026.11.4-SNAPSHOT). latest or pr-397 isn't one.
+# True if $1 is a release tag: two or more numbers joined by dots, optionally
+# followed by a build suffix (2026.11.4, 2026.11.4-SNAPSHOT). latest, pr-397 and
+# a bare number (a date stamp, a build or PR number) aren't.
 function _is_release_tag() {
-  local re='^[0-9]+(\.[0-9]+)*(-.+)?$'
+  local re='^[0-9]+(\.[0-9]+)+(-.+)?$'
   [[ "$1" =~ $re ]]
 }
 
 # True if tag $1 is a later release than tag $2. The numbers are compared in
 # turn (2026.10.3 is after 2026.9.12), and a build with a suffix comes before the
-# release it leads to (2026.11.4-SNAPSHOT before 2026.11.4); two suffixed builds
-# of one release are neither newer. A tag that isn't a release (latest, pr-397)
-# can't be placed, so it is neither newer nor older than anything. (sort -V put
-# those after every release, so a pin on one was never dropped.)
+# release it leads to (2026.11.4-SNAPSHOT before 2026.11.4); builds of one
+# release are ordered by suffix (-rc1 before -rc2). A tag that isn't a release
+# (latest, pr-397) can't be placed, so it is neither newer nor older than
+# anything. (sort -V put those after every release, so a pin on one was never
+# dropped.)
 function _version_newer() {
   if ! _is_release_tag "$1" || ! _is_release_tag "$2"; then
     return 1
@@ -357,19 +359,30 @@ function _version_newer() {
     ((x > y)) && return 0
     return 1
   done
-  # The same release: only the release itself is newer than a build of it
-  [[ "$1" != *-* && "$2" == *-* ]]
+  # The same release. The release itself is newer than any build of it...
+  local sa="" sb=""
+  [[ "$1" != *-* ]] || sa=${1#*-}
+  [[ "$2" != *-* ]] || sb=${2#*-}
+  if [[ -z "$sa" || -z "$sb" ]]; then
+    if [[ -z "$sa" && -n "$sb" ]]; then return 0; fi
+    return 1
+  fi
+  # ...and two builds of it go by suffix, so the schema tag and the skip test
+  # don't depend on which service's record is read first
+  [[ "$sa" != "$sb" && "$(printf '%s\n%s\n' "$sa" "$sb" | sort -V | tail -n 1)" == "$sa" ]]
 }
 
 # Remember that 'deploy --version' put service $1 on tag $2, so apply keeps it
-# there for as long as config/kustomization.yaml is behind it.
+# there for as long as config/kustomization.yaml is behind it. A tag that isn't
+# a release can't be kept, and leaves any earlier record alone, so apply returns
+# the service to the version it was held at rather than to config's older one.
 function _record_version() {
   local app=$1 version=$2 configured
   configured=$(_configured_tag "$(_app_image "$app")")
   if _version_newer "$version" "$configured"; then
     mkdir -p "$ARCUS_CONFIGDIR/image-version"
     echo "$version" > "$ARCUS_CONFIGDIR/image-version/$app"
-  else
+  elif _is_release_tag "$version"; then
     rm -f "$ARCUS_CONFIGDIR/image-version/$app"
   fi
 }
@@ -1191,13 +1204,14 @@ function apply() {
 # Move deployment $1 onto image tag $2 if one is given, or restart it, and wait
 # for the rollout to finish.
 function _rollout_app() {
-  local app=$1 version=$2 container image
+  local app=$1 version=$2 container image back=""
   if [[ -z "$version" ]]; then
     echo "Restarting ${app}..."
     $KUBECTL rollout restart deployment/"$app"
   else
     container=$($KUBECTL get deployment/"$app" -o jsonpath='{.spec.template.spec.containers[0].name}')
     image=$($KUBECTL get deployment/"$app" -o jsonpath='{.spec.template.spec.containers[0].image}')
+    back=${image##*:}
     if [[ "${image##*:}" == "$version" ]]; then
       echo "${app} is already on ${version}."
     else
@@ -1209,9 +1223,16 @@ function _rollout_app() {
     _record_version "$app" "$version"
   fi
   if ! $KUBECTL rollout status deployment/"$app" --timeout=120s; then
-    echo "${app}: the rollout didn't finish within 120s; Kubernetes carries on with it ('./arcuscmd.sh status' shows where it is)."
+    # kubectl has printed why: a timeout, an API error, a missed progress deadline
+    echo "${app}: the rollout didn't complete (kubectl's reason is above; './arcuscmd.sh status' shows the pods)."
     if [[ -n "$version" ]]; then
-      echo "${app} is recorded as on ${version}. Run the same deploy again to finish: services already on ${version} are only waited for."
+      # Recorded already, so apply keeps a crash-looping release too: say how back
+      [[ "$back" != "$version" ]] || back=$(_configured_tag "$(_app_image "$app")")
+      echo "${app} is on ${version}. If it's still starting, run the same deploy again to finish"
+      echo "(services already on ${version} are only waited for)."
+      if [[ -n "$back" && "$back" != "$version" ]]; then
+        echo "If ${version} is broken, move ${app} back: ./arcuscmd.sh deploy --version ${back} ${app}"
+      fi
     fi
     return 1
   fi
@@ -1299,8 +1320,8 @@ function deploy_platform() {
     done
     targets=$versioned
     if ! _is_release_tag "$version"; then
-      echo "Note: ${version} isn't a release tag (like 2026.10.3), so it can't be kept ahead of"
-      echo "config/kustomization.yaml: the next apply moves these back to it: ${targets}."
+      echo "Note: ${version} isn't a release tag (like 2026.10.3), so it can't be kept: the next apply"
+      echo "moves these back to the version each was held at, or config/kustomization.yaml's: ${targets}."
     elif [[ -n "$behind" ]]; then
       echo "Note: config/kustomization.yaml has a newer version than ${version} for: ${behind}."
       echo "The next apply moves these back to it."
