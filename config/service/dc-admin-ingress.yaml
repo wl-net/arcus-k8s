@@ -1,6 +1,7 @@
 # Grafana on a separate admin domain (.config/admin-domain), with its own
-# certificate. apply fills in the domain and applies this right after
-# admin-ingress.yaml, which creates the admin-allowlist Middleware it names.
+# certificate. apply fills in the domain, moves path: / under .config/admin-path
+# as in admin-ingress.yaml, and applies this right after admin-ingress.yaml,
+# which creates the admin-allowlist Middleware it names.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

@@ -1684,7 +1684,7 @@ groups:
       __dashboardUid__: arcus-cluster
       __panelId__: "22"
       summary: 'Datacenter {{ $labels.peer }}: {{ $labels.instance }} is unreachable from here'
-      description: '{{ $labels.instance }} at datacenter {{ $labels.peer }} has failed for 5 minutes: unreachable, an unexpected status, an invalid certificate, or (for /api/health) Grafana''s database not ok. The public hostnames are checked at that datacenter''s own address, so this is independent of where the weighted public record points. If only /api/health fails, that datacenter''s monitoring is down and it may not be able to alert on its own. First steps: open https://{{ $labels.peer }}/, run ./arcuscmd.sh status and ./arcuscmd.sh check on that cluster, and check its Route 53 health check.'
+      description: '{{ $labels.instance }} at datacenter {{ $labels.peer }} has failed for 5 minutes: unreachable, an unexpected status, an invalid certificate, or (for /api/health) Grafana''s database not ok. The public hostnames are checked at that datacenter''s own address, so this is independent of where the weighted public record points. If only /api/health fails, that datacenter''s monitoring is down and it may not be able to alert on its own. First steps: open that datacenter''s Grafana, run ./arcuscmd.sh status and ./arcuscmd.sh check on that cluster, and check its Route 53 health check.'
       runbook_url: https://github.com/wl-net/arcus-k8s/blob/PLACEHOLDER_RUNBOOK_REF/docs/runbooks/peer-datacenter-unreachable.md
   - uid: monitoring-service-down
     title: Monitoring Service Down

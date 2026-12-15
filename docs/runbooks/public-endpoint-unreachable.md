@@ -28,7 +28,7 @@ failing right now.
 ./arcuscmd.sh info                        # what the names should resolve to
 dig +short <name>                         # from outside the LAN if you can
 curl -vk https://<name>/ 2>&1 | grep -E 'Connected|SSL|HTTP/'
-curl -sS https://<admin domain>/api/health  # the admin domain: / answers 403 to most addresses
+curl -sS https://<admin domain>/api/health  # the admin domain: Grafana answers 403 to most addresses
 kubectl get ingress; kubectl get svc traefik -n kube-system
 kubectl get middleware,ingressroute       # admin-allowlist, admin-health (dc-admin-health)
 ```
@@ -36,7 +36,9 @@ kubectl get middleware,ingressroute       # admin-allowlist, admin-health (dc-ad
 On the admin domain only `GET /api/health` over HTTPS is open to everyone, and that is
 what the probe checks. Everything else there answers 403 to an address not in
 `.config/admin-allowed-sources`, so a 403 from `curl https://<admin domain>/`
-is expected from outside those networks.
+is expected from outside those networks. With `.config/admin-path` set, Grafana is
+at `https://<admin domain>/<path>/` and the rest of the domain answers 404,
+`/api/health` excepted.
 
 ## Fix
 

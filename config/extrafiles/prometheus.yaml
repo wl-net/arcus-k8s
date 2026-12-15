@@ -226,10 +226,13 @@ scrape_configs:
   static_configs:
   - targets: ['localhost:9080']
 
+# apply writes Grafana's Service as the target, with __metrics_path__ under
+# .config/admin-path: under a path, Grafana answers /metrics with a redirect to
+# its public URL.
 - job_name: 'grafana'
   scrape_interval: 30s
-  static_configs:
-  - targets: ['grafana-service.default.svc.cluster.local:3000']
+  file_sd_configs:
+  - files: ['/etc/prometheus-targets/grafana.json']
 
 - job_name: 'loki'
   scrape_interval: 30s

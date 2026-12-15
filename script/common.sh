@@ -59,6 +59,7 @@ function load() {
     _load_config ARCUS_PROXY_REAL_IP   proxy-real-ip
     _load_config ARCUS_ADMIN_DOMAIN    admin-domain
     _load_config ARCUS_ADMIN_ALLOWED_SOURCES admin-allowed-sources
+    _load_config ARCUS_ADMIN_PATH      admin-path
     _load_config ARCUS_PEER_ADMIN_DOMAINS peer-admin-domains
     _load_config ARCUS_METALLB         metallb
     _load_config ARCUS_CERT_SOLVER     cert-solver

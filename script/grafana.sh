@@ -4,6 +4,20 @@
 GRAFANA_URL="http://grafana-service.default.svc.cluster.local:3000"
 GRAFANA_SECRET_NAME="grafana-api-token"
 
+# GRAFANA_URL under the path the running Grafana serves from (.config/admin-path,
+# as its pod's GF_SERVER_ROOT_URL has it, so a path changed since the last apply
+# doesn't matter). Grafana 13 still answers /api/... at the root under a path,
+# but that's an exemption in its redirect, not something it documents.
+_grafana_url() {
+  local root
+  root=$(kubectl get pod grafana-0 \
+    -o jsonpath='{.spec.containers[?(@.name=="grafana")].env[?(@.name=="GF_SERVER_ROOT_URL")].value}' 2>/dev/null) || root=""
+  root=${root#*://}
+  if [[ "$root" == */* ]]; then root=${root#*/}; else root=""; fi
+  root=${root%/}
+  printf '%s%s' "$GRAFANA_URL" "${root:+/${root}}"
+}
+
 _grafana_get_token() {
   kubectl get secret "$GRAFANA_SECRET_NAME" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d
 }
@@ -18,7 +32,7 @@ _grafana_api() {
   shift 2
   kubectl exec -i statefulset/grafana -- curl -sf -K - -X "$method" \
     -H "Content-Type: application/json" \
-    "${GRAFANA_URL}${path}" "$@" \
+    "$(_grafana_url)${path}" "$@" \
     <<< "header = $(_curl_config_quote "Authorization: Bearer ${token}")"
 }
 
@@ -39,12 +53,14 @@ _ensure_grafana_token() {
     return 1
   fi
   auth="user = $(_curl_config_quote "admin:${password}")"
+  local url
+  url=$(_grafana_url)
 
   # Create service account
   local sa_response
   sa_response=$(kubectl exec -i statefulset/grafana -- curl -sf -K - -X POST \
     -H "Content-Type: application/json" \
-    "${GRAFANA_URL}/api/serviceaccounts" \
+    "${url}/api/serviceaccounts" \
     -d '{"name":"arcuscmd","role":"Editor"}' <<< "$auth") || {
     echo "Error: failed to create service account. Check the admin password."
     return 1
@@ -60,7 +76,7 @@ _ensure_grafana_token() {
   local token_response
   token_response=$(kubectl exec -i statefulset/grafana -- curl -sf -K - -X POST \
     -H "Content-Type: application/json" \
-    "${GRAFANA_URL}/api/serviceaccounts/${sa_id}/tokens" \
+    "${url}/api/serviceaccounts/${sa_id}/tokens" \
     -d '{"name":"arcuscmd-token"}' <<< "$auth") || {
     echo "Error: failed to create API token."
     echo "$orphaned"

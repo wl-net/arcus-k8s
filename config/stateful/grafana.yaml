@@ -19,8 +19,17 @@ spec:
     spec:
       containers:
       - env:
+        # apply fills in the admin domain (localhost without one) and
+        # .config/admin-path as mons/ (nothing without one). Under a path,
+        # Grafana answers anything outside it but /api/... with a redirect to
+        # this URL, so Traefik routes only that path here (admin-ingress.yaml),
+        # and whatever calls Grafana inside the cluster uses the path too: the
+        # image renderer (below), Prometheus (__metrics_path__ in
+        # prometheus-targets' grafana.json) and script/grafana.sh.
         - name: GF_SERVER_ROOT_URL
-          value: https://PLACEHOLDER_ADMIN_DOMAIN
+          value: https://PLACEHOLDER_ADMIN_DOMAIN/PLACEHOLDER_ADMIN_PATH
+        - name: GF_SERVER_SERVE_FROM_SUB_PATH
+          value: "true"
         # Browsers send the session cookie over HTTPS only. http://localhost
         # (kubectl port-forward) counts as secure in Chrome and Firefox (Safari
         # may not); any other plain-http address can't log in. The image
@@ -40,8 +49,9 @@ spec:
               name: shared
         - name: GF_RENDERING_SERVER_URL
           value: http://grafana-renderer.default.svc.cluster.local:8081/render
+        # Grafana appends the page's path to this, so it carries the sub path
         - name: GF_RENDERING_CALLBACK_URL
-          value: http://grafana-service.default.svc.cluster.local:3000
+          value: http://grafana-service.default.svc.cluster.local:3000/PLACEHOLDER_ADMIN_PATH
         - name: GF_RENDERING_RENDERER_TOKEN
           valueFrom:
             secretKeyRef:

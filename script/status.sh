@@ -343,15 +343,25 @@ function connectivity_check() {
   )
   # Grafana on admin.<domain> and a separate admin domain: its health check,
   # open to everyone like the blackbox probe, and its front page, which answers
-  # 403 to an address not in admin-allowed-sources
-  local admin_hosts=("admin.${ARCUS_DOMAIN_NAME}") admin_host
-  local -A admin_root=()
+  # 403 to an address not in admin-allowed-sources. Under .config/admin-path the
+  # front page is there, and / must answer 404, so nothing at the root leads to it.
+  local admin_hosts=("admin.${ARCUS_DOMAIN_NAME}") admin_host admin_path
+  local -A admin_root=() admin_hidden=()
   if [[ -n "${ARCUS_ADMIN_DOMAIN-}" && "$ARCUS_ADMIN_DOMAIN" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
     admin_hosts+=("$ARCUS_ADMIN_DOMAIN")
   fi
+  if ! admin_path=$(_admin_path); then
+    echo "Warning: .config/admin-path: ${admin_path}; checking Grafana at /"
+    echo ""
+    admin_path=""
+  fi
   for admin_host in "${admin_hosts[@]}"; do
-    domains+=("https://${admin_host}/api/health" "https://${admin_host}/")
-    admin_root["https://${admin_host}/"]=1
+    domains+=("https://${admin_host}/api/health" "https://${admin_host}${admin_path}/")
+    admin_root["https://${admin_host}${admin_path}/"]=1
+    if [[ -n "$admin_path" ]]; then
+      domains+=("https://${admin_host}/")
+      admin_hidden["https://${admin_host}/"]=1
+    fi
   done
 
   local failed=0
@@ -392,7 +402,15 @@ function connectivity_check() {
     else
       cert_info=""
     fi
-    if [[ "$status" =~ ^[23] ]]; then
+    if [[ -n "${admin_hidden[$url]-}" ]]; then
+      if [[ "$status" == 404 ]]; then
+        printf "  %-50s %s  [OK] hidden: Grafana is under .config/admin-path%s\n" "$url" "$status" "$cert_info"
+      else
+        printf "  %-50s %s  [FAIL] expected 404 with .config/admin-path set; run ./arcuscmd.sh apply%s\n" \
+          "$url" "$status" "$cert_info"
+        failed=1
+      fi
+    elif [[ "$status" =~ ^[23] ]]; then
       printf "  %-50s %s  [OK]%s\n" "$url" "$status" "$cert_info"
     elif [[ -n "${admin_root[$url]-}" && "$status" == 403 ]]; then
       printf "  %-50s %s  [OK] restricted: this address isn't in admin-allowed-sources%s\n" "$url" "$status" "$cert_info"

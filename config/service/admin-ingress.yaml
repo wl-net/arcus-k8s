@@ -4,7 +4,9 @@
 # (_render_admin_ingress in script/deploy.sh), and applies it on its own before
 # the rest, so the Middleware is there before the routes that name it. A
 # separate admin domain (.config/admin-domain) gets the same pair of routes in
-# dc-admin-ingress.yaml.
+# dc-admin-ingress.yaml. With .config/admin-path, apply moves admin-ingress's
+# path: / there, so nothing else on the host reaches Grafana (it would redirect
+# to the path) and Traefik answers 404; admin-health stays at the root.
 #
 # ipAllowList matches the address of the connection, after PROXY protocol from
 # .config/proxy-real-ip (Traefik ignores the header from anyone else), not

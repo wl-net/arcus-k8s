@@ -498,6 +498,15 @@ function verify_config() {
     done < <(_admin_allowlist_warnings)
   fi
 
+  # The path Grafana is served under on the admin hosts (apply fails on a bad one)
+  local admin_path
+  if ! admin_path=$(_admin_path); then
+    echo "  ERROR:   .config/admin-path: ${admin_path}"
+    errors=$((errors + 1))
+  elif [[ -n "$admin_path" ]]; then
+    echo "  OK:      .config/admin-path = ${admin_path} (Grafana at https://<admin domain>${admin_path}/, 404 at /)"
+  fi
+
   # Route 53 config (required when cert-solver=dns)
   if [[ "${ARCUS_CERT_SOLVER:-}" == "dns" ]]; then
     for file in route53-hosted-zone-id route53-region; do

@@ -39,6 +39,13 @@ function _public_targets() {
   printf '[{"targets": [%s], "labels": {}}]\n' "$targets"
 }
 
+# Print the Prometheus file_sd target group for the grafana job: Grafana's Service,
+# with its metrics under the sub path $1 (_admin_path), since under one Grafana
+# answers /metrics with a redirect to its public URL.
+function _grafana_targets() {
+  printf '[{"targets": ["grafana-service.default.svc.cluster.local:3000"], "labels": {"__metrics_path__": "%s/metrics"}}]\n' "$1"
+}
+
 # Print Prometheus file_sd target groups that reach each other datacenter's public
 # services at that datacenter: for the comma-separated peer admin domains in $1, the
 # peer's own address with the public hostnames of domain $2 sent as Host header and
@@ -112,6 +119,36 @@ for e in entries:
         sys.exit(1)
 print("\n".join(entries))
 PY
+}
+
+# Print .config/admin-path, the path Grafana is served under on the admin
+# domains, as /name[/name...] with no trailing slash, or nothing when it is unset
+# or /. Under one, Traefik routes only that path to Grafana and answers 404 at /,
+# so finding the admin domain (it is in DNS and the certificate logs) doesn't
+# find Grafana; GET /api/health stays open at the root for the probes. If it
+# isn't a plain path, print why and fail.
+function _admin_path() {
+  local path=${ARCUS_ADMIN_PATH-}
+  path=${path#"${path%%[![:space:]]*}"}
+  path=${path%"${path##*[![:space:]]}"}
+  while [[ "$path" == /* ]]; do path=${path#/}; done
+  while [[ "$path" == */ ]]; do path=${path%/}; done
+  [[ -n "$path" ]] || return 0
+  if [[ ! "/$path" =~ ^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$ ]]; then
+    echo "'${ARCUS_ADMIN_PATH}' isn't a path of letters, digits and . _ ~ - (no part may start with a dot)"
+    return 1
+  fi
+  if [[ "$path" == api || "$path" == api/* ]]; then
+    echo "'${ARCUS_ADMIN_PATH}' is under /api, where Grafana's API and the open /api/health are"
+    return 1
+  fi
+  # Grafana strips the path from any request that starts with it, string-wise,
+  # so /a would turn the probes' /api/health into pi/health
+  if [[ /api/health == "/$path"* ]]; then
+    echo "'${ARCUS_ADMIN_PATH}' is the start of /api/health, which Grafana would then fail to answer at the root"
+    return 1
+  fi
+  printf '/%s\n' "$path"
 }
 
 # Print the arguments of kube-system's Traefik, one per line; fail when they
@@ -201,21 +238,60 @@ for ep in ("web", "websecure") if args else ():
 PY
 }
 
+# Filter an admin Ingress, stdin to stdout: with Grafana's sub path $1, each
+# path: / entry becomes two, $1 (Exact) and $1/ (Prefix). Traefik turns a Prefix
+# into a plain string PathPrefix, so a Prefix of $1 alone would also send
+# /<path>xyz to Grafana, which strips the path from it and answers with a page
+# that gives both away. Without a path the Ingress passes unchanged.
+function _admin_ingress_paths() {
+  ADMIN_PATH=$1 awk '
+    function entry(path, type,    i, line) {
+      print indent "- path: " path
+      for (i = 1; i <= n; i++) {
+        line = body[i]
+        if (line ~ /^ *pathType: /) sub(/pathType: .*/, "pathType: " type, line)
+        print line
+      }
+    }
+    function both() {
+      entry(ENVIRON["ADMIN_PATH"], "Exact")
+      entry(ENVIRON["ADMIN_PATH"] "/", "Prefix")
+      held = 0
+    }
+    # The rest of the entry is indented past its "- "
+    held && index($0, indent "  ") == 1 { body[++n] = $0; next }
+    held { both() }
+    ENVIRON["ADMIN_PATH"] != "" && /^ *- path: \/$/ {
+      indent = $0
+      sub(/- path: \/$/, "", indent)
+      held = 1
+      n = 0
+      next
+    }
+    { print }
+    END { if (held) both() }'
+}
+
 # Write config/service/admin-ingress.yaml to $1 for this datacenter: Grafana's
-# routes on admin.<domain> with the certificate for cert-issuer, and the
-# admin-allowlist Middleware's sourceRange from .config/admin-allowed-sources.
-# Without that it keeps config/'s 0.0.0.0/0 and ::/0, so anyone reaches Grafana.
+# routes on admin.<domain> with the certificate for cert-issuer, its path: /
+# moved under .config/admin-path (_admin_ingress_paths), and the admin-allowlist Middleware's
+# sourceRange from .config/admin-allowed-sources. Without that it keeps config/'s
+# 0.0.0.0/0 and ::/0, so anyone reaches Grafana.
 function _render_admin_ingress() {
-  local sources cert=staging
+  local sources path cert=staging
   if ! sources=$(_admin_sources); then
     echo "Error: .config/admin-allowed-sources: ${sources}."
+    return 1
+  fi
+  if ! path=$(_admin_path); then
+    echo "Error: .config/admin-path: ${path}."
     return 1
   fi
   if [[ "${ARCUS_CERT_TYPE:-}" == production ]]; then
     cert=production
   fi
   sed -e "s/arcussmarthome\.com/${ARCUS_DOMAIN_NAME}/g" -e "s/nginx-staging-tls/nginx-${cert}-tls/g" \
-    "$ROOT/config/service/admin-ingress.yaml" | SOURCES="$sources" awk '
+    "$ROOT/config/service/admin-ingress.yaml" | _admin_ingress_paths "$path" | SOURCES="$sources" awk '
       # The list under sourceRange: becomes the configured entries
       skip && /^ *- / { next }
       { skip = 0 }
@@ -229,6 +305,32 @@ function _render_admin_ingress() {
         next
       }
       { print }' > "$1"
+}
+
+# Write config/service/dc-admin-ingress.yaml to $1 for the separate admin domain
+# in .config/admin-domain, its path: / moved under .config/admin-path.
+function _render_dc_admin_ingress() {
+  local path
+  if ! path=$(_admin_path); then
+    echo "Error: .config/admin-path: ${path}."
+    return 1
+  fi
+  sed "s!PLACEHOLDER_ADMIN_DOMAIN!${ARCUS_ADMIN_DOMAIN}!" "$ROOT/config/service/dc-admin-ingress.yaml" \
+    | _admin_ingress_paths "$path" > "$1"
+}
+
+# Write config/stateful/grafana.yaml to $1 for this datacenter: its public URL
+# on .config/admin-domain (localhost without one) under .config/admin-path, which
+# the image renderer's callback URL carries too.
+function _render_grafana() {
+  local path
+  if ! path=$(_admin_path); then
+    echo "Error: .config/admin-path: ${path}."
+    return 1
+  fi
+  sed -e "s!PLACEHOLDER_ADMIN_DOMAIN!${ARCUS_ADMIN_DOMAIN:-localhost}!" \
+      -e "s!PLACEHOLDER_ADMIN_PATH!${path:+${path#/}/}!g" \
+      "$ROOT/config/stateful/grafana.yaml" > "$1"
 }
 
 # Print Grafana alerting provisioning for the contact points in .config/alert-*:
@@ -708,6 +810,11 @@ function _guard_stale_dc_admin() {
   fi
   echo "  'kubectl delete ingress/dc-admin-ingress${health}'. Its Certificate goes with it; the"
   echo "  Secret dc-admin-production-tls stays until you delete it."
+  local admin_path
+  admin_path=$(_admin_path) || admin_path=""
+  if [[ -n "$admin_path" ]]; then
+    echo "  Until then it routes / on ${hosts} to Grafana, which redirects to .config/admin-path."
+  fi
 }
 
 # Stop, before apply changes anything, if what install puts in the cluster isn't
@@ -988,6 +1095,10 @@ function apply() {
     echo "Error: .config/admin-allowed-sources: ${reason}."
     exit 1
   fi
+  if ! reason=$(_admin_path); then
+    echo "Error: .config/admin-path: ${reason}."
+    exit 1
+  fi
   _require_installed
 
   mkdir -p "overlays/${ARCUS_OVERLAY_NAME}-local"
@@ -1074,17 +1185,12 @@ function apply() {
   # covers admin.$ARCUS_DOMAIN_NAME). Without one, the generated copy goes.
   local dc_admin="overlays/${ARCUS_OVERLAY_NAME}-local/dc-admin-ingress.yaml"
   if [[ -n "${ARCUS_ADMIN_DOMAIN-}" && "${ARCUS_ADMIN_DOMAIN}" != "admin.${ARCUS_DOMAIN_NAME}" ]]; then
-    sed "s!PLACEHOLDER_ADMIN_DOMAIN!${ARCUS_ADMIN_DOMAIN}!" config/service/dc-admin-ingress.yaml > "$dc_admin"
+    _render_dc_admin_ingress "$dc_admin"
   else
     rm -f "$dc_admin"
   fi
 
-  cp config/stateful/grafana.yaml "overlays/${ARCUS_OVERLAY_NAME}-local/grafana.yaml"
-  if [[ -n "${ARCUS_ADMIN_DOMAIN-}" ]]; then
-    sed -i "s!PLACEHOLDER_ADMIN_DOMAIN!${ARCUS_ADMIN_DOMAIN}!" "overlays/${ARCUS_OVERLAY_NAME}-local/grafana.yaml"
-  else
-    sed -i "s!PLACEHOLDER_ADMIN_DOMAIN!localhost!" "overlays/${ARCUS_OVERLAY_NAME}-local/grafana.yaml"
-  fi
+  _render_grafana "overlays/${ARCUS_OVERLAY_NAME}-local/grafana.yaml"
 
   if [[ "${ARCUS_CERT_TYPE:-}" == 'production' ]]; then
     sed -i 's/letsencrypt-staging/letsencrypt-production/g' "overlays/${ARCUS_OVERLAY_NAME}-local/ui-service-ingress.yaml"
@@ -1114,17 +1220,16 @@ function apply() {
     "$(_datastore_targets kafka 9092 "$ARCUS_KAFKA_HOST")" \
     "$(_datastore_targets zookeeper 2181 "${ARCUS_ZOOKEEPER_HOST%%/*}")" > "$targets"
   # Grafana health checks of the other datacenters for the blackbox-peers job,
-  # their public services for blackbox-peer-public, and this cluster's own public
-  # URLs for blackbox-public
+  # their public services for blackbox-peer-public, this cluster's own public
+  # URLs for blackbox-public, and Grafana's metrics under its path for grafana
   local peers="overlays/${ARCUS_OVERLAY_NAME}-local/peers.json"
   local peer_public="overlays/${ARCUS_OVERLAY_NAME}-local/peer-public.json"
   local public="overlays/${ARCUS_OVERLAY_NAME}-local/public.json"
+  local grafana_targets="overlays/${ARCUS_OVERLAY_NAME}-local/grafana-targets.json"
   _peer_targets "${ARCUS_PEER_ADMIN_DOMAINS-}" > "$peers"
   _peer_public_targets "${ARCUS_PEER_ADMIN_DOMAINS-}" "$ARCUS_DOMAIN_NAME" > "$peer_public"
   _public_targets "$ARCUS_DOMAIN_NAME" "${ARCUS_ADMIN_DOMAIN-}" > "$public"
-  $KUBECTL create configmap prometheus-targets --from-file=datastores.json="$targets" \
-    --from-file=peers.json="$peers" --from-file=peer-public.json="$peer_public" \
-    --from-file=public.json="$public" --dry-run=client -o yaml | $KUBECTL apply -f - > /dev/null
+  _grafana_targets "$(_admin_path)" > "$grafana_targets"
 
   # Alert rules with this node's thresholds, Loki's config with its retention,
   # and the contact points and notification policy for .config/alert-*; the
@@ -1179,6 +1284,14 @@ function apply() {
   else
     $KUBECTL apply -k "overlays/${ARCUS_OVERLAY_NAME}-local" -l 'arcus.io/role!=schema-migration'
   fi
+
+  # Prometheus's targets, written above, once Grafana's StatefulSet has its path:
+  # an apply that stopped before here would otherwise leave Prometheus scraping
+  # a path the running Grafana doesn't serve
+  $KUBECTL create configmap prometheus-targets --from-file=datastores.json="$targets" \
+    --from-file=peers.json="$peers" --from-file=peer-public.json="$peer_public" \
+    --from-file=public.json="$public" --from-file=grafana.json="$grafana_targets" \
+    --dry-run=client -o yaml | $KUBECTL apply -f - > /dev/null
 
   # Remove the ingress-nginx IngressClass left over from pre-Traefik days.
   $KUBECTL delete ingressclass nginx --ignore-not-found > /dev/null
