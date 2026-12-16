@@ -23,7 +23,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-      - image: prom/blackbox-exporter:v0.29.1
+      - image: prom/blackbox-exporter:v0.30.0
         imagePullPolicy: IfNotPresent
         name: blackbox-exporter
         args:
