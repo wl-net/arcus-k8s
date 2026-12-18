@@ -27,3 +27,10 @@ data:
   ZOOKEEPER: PLACEHOLDER_ZOOKEEPER_HOST
   ZOOKEEPEROPS: PLACEHOLDER_ZOOKEEPER_HOST
   SCHEDULER_SANITY_CHECK: "true"
+  # client-bridge handlers to leave unbound (simple class names, comma-separated;
+  # client.disabled.handlers). Each one logs "Handler <name> is disabled via
+  # configuration" at startup. A -local cluster-config-tunable.yaml that sets
+  # this key replaces the whole list, so repeat these there; a CLIENT_DISABLED_HANDLERS
+  # env entry on the Deployment (dev has one) overrides both. Pods read it at start:
+  # after apply, ./arcuscmd.sh deploy client-bridge.
+  CLIENT_DISABLED_HANDLERS: AppLaunchHandler,AppFallbackHandler,AppleAppSiteAssociationHandler,WebLaunchHandler,WebRunHandler
