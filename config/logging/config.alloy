@@ -21,6 +21,12 @@ discovery.relabel "pods" {
     source_labels = ["__meta_kubernetes_pod_label_app"]
     target_label  = "app"
   }
+  // k3s's Traefik has no app label, only the chart's app.kubernetes.io/name
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+    regex         = "(traefik)"
+    target_label  = "app"
+  }
 }
 
 loki.source.kubernetes "pods" {
@@ -72,10 +78,42 @@ loki.process "pods" {
     }
   }
 
-  // Everything else (Grafana, Loki, Alloy, Traefik, MetalLB) logs logfmt with
-  // a level field; lines that aren't logfmt just get no level label.
+  // Traefik writes its own log as "<time> <INF|WRN|ERR> message" in colour, and
+  // its access log (accessLog in config/traefik-config.yaml) as one JSON object
+  // per request. log="access" tells them apart: {app="traefik", log="access"} is
+  // the requests, {app="traefik", log!="access"} what Traefik says itself. A
+  // request is always level info, whatever its status, so a client can't
+  // add to the error counts.
   stage.match {
-    selector = "{app!~\"api-bridge|client-bridge|driver-services|history-service|hub-bridge|ivr-callback-server|notification-services|platform-services|rule-service|scheduler-service|subsystem-service|modelmanager\"}"
+    selector = "{app=\"traefik\"}"
+
+    stage.replace {
+      expression = "(\\x1b\\[[0-9;]*m)"
+      replace    = ""
+    }
+    stage.regex {
+      expression = "^\\S+ (?P<level>TRC|DBG|INF|WRN|ERR|FTL|PNC) "
+    }
+    stage.template {
+      source   = "level"
+      template = "{{ if or (eq .Value \"ERR\") (eq .Value \"FTL\") (eq .Value \"PNC\") }}error{{ else if eq .Value \"WRN\" }}warn{{ else if eq .Value \"INF\" }}info{{ else if eq .Value \"DBG\" }}debug{{ else if eq .Value \"TRC\" }}trace{{ end }}"
+    }
+    stage.labels {
+      values = { level = "" }
+    }
+    stage.match {
+      selector = "{app=\"traefik\"} |~ \"^[{]\""
+
+      stage.static_labels {
+        values = { log = "access", level = "info" }
+      }
+    }
+  }
+
+  // Everything else (Grafana, Loki, Alloy, MetalLB) logs logfmt with a level
+  // field; lines that aren't logfmt just get no level label.
+  stage.match {
+    selector = "{app!~\"api-bridge|client-bridge|driver-services|history-service|hub-bridge|ivr-callback-server|notification-services|platform-services|rule-service|scheduler-service|subsystem-service|modelmanager|traefik\"}"
 
     stage.logfmt {
       mapping = { level = "" }

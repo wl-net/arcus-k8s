@@ -2497,7 +2497,9 @@ groups:
         to: 0
       datasourceUid: loki
       model:
-        expr: sum by (app) (rate({app=~".+"}[5m])) * 60
+        # Not Traefik: its lines are requests, so a flood there is traffic, not a
+        # service looping
+        expr: sum by (app) (rate({app=~".+", app!="traefik"}[5m])) * 60
         instant: true
         refId: A
     - refId: B

@@ -47,6 +47,7 @@ configMapGenerator:
   - dashboards/arcus-overview.json
   - dashboards/arcus-cluster.json
   - dashboards/arcus-service.json
+  - dashboards/arcus-requests.json
 - name: grafana-datasources
   files:
   - grafana/datasources.yaml

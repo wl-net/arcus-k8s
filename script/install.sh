@@ -354,7 +354,8 @@ function _wait_for_traefik_job() {
 # middleware every router on 443 answers 404. Fail on those errors in Traefik
 # pod $1's log, all of it or since $2 (a duration, e.g. 95s). Any other "does
 # not exist" is only a warning: an Ingress's @kubernetescrd middleware can be
-# logged missing once at startup, before the CRD provider has loaded it.
+# logged missing once at startup, before the CRD provider has loaded it. The
+# access log's lines (JSON) are left out: clients write what is in them.
 function _check_traefik_log() {
   local pod=$1 since=${2-} log fatal other line
   local -a args=()
@@ -362,6 +363,12 @@ function _check_traefik_log() {
   if ! log=$($KUBECTL logs -n kube-system "$pod" "${args[@]}"); then
     echo "WARNING: couldn't read the log of Traefik's pod $pod (above), so its configuration wasn't checked"
     return 0
+  fi
+  log=$(grep -v '^{' <<< "$log") || true
+  # kubectl only reads the current log file, and the access log fills one
+  # (10 MiB by default) sooner than Traefik's own log did
+  if [[ -z "$since" && "$log" != *"Traefik version"* ]]; then
+    echo "NOTE: the log of Traefik's pod $pod no longer goes back to its start, so errors it logged only then aren't checked"
   fi
   local file_mw='middleware \\?"[^"]*@file\\?" does not exist'
   fatal=$(grep -E "building configuration|${file_mw}|watcher callback" <<< "$log" | tail -n 10) || true

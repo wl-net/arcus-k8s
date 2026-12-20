@@ -92,7 +92,9 @@ function validate_manifests() {
 # before Traefik starts, which drops a middleware it can't build and still turns
 # Ready, so each one there must be a headers middleware setting only a positive
 # integer stsSeconds. A redirect without allowACMEByPass would also redirect
-# Let's Encrypt's HTTP-01 challenge.
+# Let's Encrypt's HTTP-01 challenge. The access log goes to Loki, so it must be
+# JSON, which Alloy and the Arcus Requests dashboard read, and leave out query
+# strings and headers, which carry login and verification tokens.
 function _validate_traefik_config() {
   local output
   if output=$(python3 - "$ROOT/config/traefik-config.yaml" "$ROOT/config/templates/traefik-proxy.yaml" 2>&1 <<'PY'
@@ -154,6 +156,17 @@ def check(label, path, proxy):
         if redirect and port.get("allowACMEByPass") is not True:
             problems.append(f"{label}: ports.{name} redirects without allowACMEByPass: true, "
                             "so Let's Encrypt's HTTP-01 challenge would be redirected too")
+    access = values.get("accessLog") or {}
+    if access.get("enabled"):
+        fields = access.get("fields") or {}
+        headers = fields.get("headers") or {}
+        if access.get("format") != "json":
+            problems.append(f"{label}: accessLog.format must be json")
+        if (fields.get("queryParameters") or {}).get("defaultMode") != "drop":
+            problems.append(f"{label}: accessLog.fields.queryParameters.defaultMode must be drop (query strings carry tokens)")
+        # unset is the chart's default, drop
+        if headers.get("defaultMode", "drop") != "drop" or headers.get("names"):
+            problems.append(f"{label}: accessLog.fields.headers must drop every header (Cookie and Authorization are credentials)")
     defined = set()
     file_provider = (values.get("providers") or {}).get("file") or {}
     if file_provider.get("enabled"):
@@ -198,7 +211,7 @@ print("\n".join(problems))
 sys.exit(1 if problems else 0)
 PY
   ); then
-    echo "  OK:   both Traefik configs set failurePolicy retry, match apart from proxyProtocol, define each entry point middleware they use (file provider ones: headers with only a positive stsSeconds), and redirect only with allowACMEByPass"
+    echo "  OK:   both Traefik configs set failurePolicy retry, match apart from proxyProtocol, define each entry point middleware they use (file provider ones: headers with only a positive stsSeconds), redirect only with allowACMEByPass, and keep query strings and headers out of the access log"
     return 0
   fi
   echo "  FAIL: Traefik config"

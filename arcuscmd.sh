@@ -115,7 +115,7 @@ Node:
 Troubleshooting:
   logs <app>          Get logs for a service
   certlogs [part]     Get logs for cert-manager (optionally: webhook, cainjector)
-  httplogs            Get logs for the Traefik ingress controller
+  httplogs            Get logs for the Traefik ingress controller, requests included
   shell <app>         Get an interactive shell on a pod
   deletepod <app>     Delete pods matching an application
   killall             Delete all Arcus pods, triggering a full reschedule

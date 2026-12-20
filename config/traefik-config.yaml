@@ -38,6 +38,33 @@ spec:
         http:
           middlewares:
             - hsts@file
+    # One JSON line per request on Traefik's standard output, which Alloy ships
+    # to Loki for the Arcus Requests dashboard. Only the fields listed are
+    # written, never a header or a query string: email verification and app
+    # launch links carry a token in theirs. Traefik doesn't log the redirects
+    # from port 80. This needs the chart k3s v1.37 ships (older ones call it
+    # logs.access).
+    accessLog:
+      enabled: true
+      format: json
+      fields:
+        defaultMode: drop
+        names:
+          ClientHost: keep
+          DownstreamContentSize: keep
+          DownstreamStatus: keep
+          Duration: keep
+          OriginStatus: keep
+          RequestHost: keep
+          RequestMethod: keep
+          RequestPath: keep
+          RequestProtocol: keep
+          ServiceName: keep
+          entryPointName: keep
+        headers:
+          defaultMode: drop
+        queryParameters:
+          defaultMode: drop
     # The file provider's content goes into the traefik-file-provider
     # ConfigMap mounted in Traefik's pod, so the middleware every router on 443
     # depends on can't be deleted from under it the way a Middleware object

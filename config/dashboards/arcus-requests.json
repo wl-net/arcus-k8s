@@ -1,0 +1,626 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Every HTTP request that came through Traefik, from its access log: what was asked for, by which address, and how it was answered. Query strings and headers aren't logged.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "arcus"
+      ],
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": ""
+    }
+  ],
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests by Status",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "description": "Requests finished in each interval, by the status sent to the client. A WebSocket counts once, when it closes. Arcus Overview's Ingress row has the same from Traefik's metrics, kept for longer.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "2xx"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "3xx"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "4xx"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "5xx"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "websocket"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{class}}",
+          "expr": "sum by (class) (count_over_time({app=\"traefik\", log=\"access\"} | json | __error__=\"\" | ServiceName=~\"$service\" | ServiceName!~\"$grafana\" | DownstreamStatus=~\"$status\" | RequestHost=~`(?i).*$host.*` | RequestPath=~`(?i).*$path.*` | ClientHost=~`.*$ip.*` | label_format class=`{{ if eq .DownstreamStatus \"0\" }}websocket{{ else }}{{ substr 0 1 .DownstreamStatus }}xx{{ end }}` [$__auto]))"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "The 50 most requested paths in the time range. Click one to filter by it; pick a status above to see where the errors are.",
+      "id": 2,
+      "type": "table",
+      "title": "Top Paths",
+      "gridPos": {
+        "h": 10,
+        "w": 16,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Path"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Filter by this path",
+                    "url": "/d/arcus-requests/arcus-requests?${service:queryparam}&${grafana:queryparam}&${status:queryparam}&${ip:queryparam}&var-host=${__data.fields.Host:percentencode}&var-path=${__value.raw:percentencode}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Host"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 260
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Requests"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(50, sum by (RequestHost, RequestPath) (count_over_time({app=\"traefik\", log=\"access\"} | json | __error__=\"\" | ServiceName=~\"$service\" | ServiceName!~\"$grafana\" | DownstreamStatus=~\"$status\" | RequestHost=~`(?i).*$host.*` | RequestPath=~`(?i).*$path.*` | ClientHost=~`.*$ip.*` [$__range])))",
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "RequestHost": 0,
+              "RequestPath": 1,
+              "ClientHost": 0,
+              "Value #A": 9
+            },
+            "renameByName": {
+              "Value #A": "Requests",
+              "RequestHost": "Host",
+              "RequestPath": "Path",
+              "ClientHost": "Client address"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "The 50 addresses with the most requests in the time range. Click one to filter by it.",
+      "id": 3,
+      "type": "table",
+      "title": "Top Client Addresses",
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 16,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Client address"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Filter by this address",
+                    "url": "/d/arcus-requests/arcus-requests?${service:queryparam}&${grafana:queryparam}&${status:queryparam}&${host:queryparam}&${path:queryparam}&var-ip=${__value.raw:percentencode}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Requests"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(50, sum by (ClientHost) (count_over_time({app=\"traefik\", log=\"access\"} | json | __error__=\"\" | ServiceName=~\"$service\" | ServiceName!~\"$grafana\" | DownstreamStatus=~\"$status\" | RequestHost=~`(?i).*$host.*` | RequestPath=~`(?i).*$path.*` | ClientHost=~`.*$ip.*` [$__range])))",
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "RequestHost": 0,
+              "RequestPath": 1,
+              "ClientHost": 0,
+              "Value #A": 9
+            },
+            "renameByName": {
+              "Value #A": "Requests",
+              "RequestHost": "Host",
+              "RequestPath": "Path",
+              "ClientHost": "Client address"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "id": 4,
+      "type": "logs",
+      "title": "Requests",
+      "gridPos": {
+        "h": 18,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "description": "The latest 1000 requests that match: status, method, URL without its query string, time taken, client address and the service that answered (\"traefik\" when Traefik did: no route, an address the Grafana allowlist refuses). ws is a WebSocket, logged when it closes, with the time it was open. Expand a line for the rest. Not here: hubs (8082 doesn't go through Traefik) and port 80's redirects to https.",
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "maxLines": 1000,
+          "expr": "{app=\"traefik\", log=\"access\"} | json | __error__=\"\" | ServiceName=~\"$service\" | ServiceName!~\"$grafana\" | DownstreamStatus=~\"$status\" | RequestHost=~`(?i).*$host.*` | RequestPath=~`(?i).*$path.*` | ClientHost=~`.*$ip.*` | drop level_extracted, msg, time | label_format detected_level=`{{ if hasPrefix \"5\" .DownstreamStatus }}error{{ else if hasPrefix \"4\" .DownstreamStatus }}warn{{ else }}info{{ end }}` | line_format `{{ if eq .DownstreamStatus \"0\" }}ws {{ else }}{{ .DownstreamStatus }}{{ end }} {{ .RequestMethod }} {{ .RequestHost }}{{ .RequestPath }}  {{ printf \"%.1f\" (divf .Duration 1000000) }}ms  {{ .ClientHost }}  {{ if .ServiceName }}{{ regexReplaceAll \"^default-|(-service)?(-[0-9]+)?@.*$\" .ServiceName \"\" }}{{ else }}traefik{{ end }}`"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 37,
+  "style": "dark",
+  "tags": [
+    "arcus"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(traefik_service_requests_total, service)",
+        "description": "The service Traefik sent the request to. All includes requests Traefik answered itself.",
+        "includeAll": true,
+        "label": "Service",
+        "multi": true,
+        "name": "service",
+        "options": [],
+        "query": {
+          "query": "label_values(traefik_service_requests_total, service)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "regex": "/^(?<value>(?:default-)?(?<text>.+?)(?:-service)?(?:-[0-9]+)?@kubernetes(?:crd)?)$/",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": ".*"
+        },
+        "description": "By the status sent to the client.",
+        "includeAll": false,
+        "label": "Status",
+        "multi": false,
+        "name": "status",
+        "options": [
+          {
+            "selected": true,
+            "text": "All",
+            "value": ".*"
+          },
+          {
+            "selected": false,
+            "text": "2xx",
+            "value": "2.."
+          },
+          {
+            "selected": false,
+            "text": "3xx",
+            "value": "3.."
+          },
+          {
+            "selected": false,
+            "text": "4xx",
+            "value": "4.."
+          },
+          {
+            "selected": false,
+            "text": "5xx",
+            "value": "5.."
+          },
+          {
+            "selected": false,
+            "text": "4xx and 5xx",
+            "value": "[45].."
+          },
+          {
+            "selected": false,
+            "text": "WebSocket",
+            "value": "0"
+          }
+        ],
+        "query": "All : .*, 2xx : 2.., 3xx : 3.., 4xx : 4.., 5xx : 5.., 4xx and 5xx : [45].., WebSocket : 0",
+        "type": "custom"
+      },
+      {
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "description": "Case-insensitive regex, matched anywhere in the host name.",
+        "label": "Host",
+        "name": "host",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "query": "",
+        "type": "textbox"
+      },
+      {
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "description": "Case-insensitive regex, matched anywhere in the path.",
+        "label": "Path",
+        "name": "path",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "query": "",
+        "type": "textbox"
+      },
+      {
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "description": "Regex, matched anywhere in the client's address.",
+        "label": "Client address",
+        "name": "ip",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "query": "",
+        "type": "textbox"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "Hide",
+          "value": "default-(grafana-service|admin-health|dc-admin-health)-.*"
+        },
+        "description": "Grafana's own requests outnumber everyone else's while a dashboard is open. Requests for it that Traefik refused are always shown.",
+        "includeAll": false,
+        "label": "Grafana",
+        "multi": false,
+        "name": "grafana",
+        "options": [
+          {
+            "selected": true,
+            "text": "Hide",
+            "value": "default-(grafana-service|admin-health|dc-admin-health)-.*"
+          },
+          {
+            "selected": false,
+            "text": "Show",
+            "value": "none"
+          }
+        ],
+        "query": "Hide : default-(grafana-service|admin-health|dc-admin-health)-.*, Show : none",
+        "type": "custom"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Arcus Requests",
+  "uid": "arcus-requests",
+  "version": 1
+}

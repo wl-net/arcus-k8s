@@ -58,14 +58,15 @@ By where it stops:
   an expired one, [Certificate Expiring Soon](cert-expiring-soon.md).
 - **HTTP 404 / 502 / 503**: Traefik is up but the Ingress or the service
   behind it is not. `kubectl get ingress`, and [Service Down](service-down.md)
-  for ui-server, client-bridge or static.
+  for ui-server, client-bridge or static. The Arcus Requests dashboard lists
+  the requests and what answered each: `traefik` means no route matched.
 - **HTTP 403 from the admin domain's `/api/health`**: the `admin-health`
   IngressRoute (`dc-admin-health` for a separate admin domain) is missing, so
   the request fell through to the allowlisted route. `kubectl get ingressroute`,
   then `./arcuscmd.sh apply`.
 - **HTTP 404 from the admin domain**: Traefik dropped the admin routes, which it
   does when the `admin-allowlist` Middleware they name is missing or invalid.
-  `kubectl get middleware admin-allowlist`, `./arcuscmd.sh httplogs | grep -i middleware`,
+  `kubectl get middleware admin-allowlist`, `./arcuscmd.sh httplogs --tail=-1 | grep -i middleware`,
   then `./arcuscmd.sh apply`.
 
 If it cannot be fixed quickly, `./arcuscmd.sh drain` moves users and hubs to

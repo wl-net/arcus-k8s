@@ -58,7 +58,8 @@ or `kubectl rollout undo deployment/<app>` for one service.
 
 For the `traefik` job, Traefik runs in `kube-system`, not under an `app`
 label: `kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik`,
-`./arcuscmd.sh httplogs` for its log, and
+`./arcuscmd.sh httplogs --tail=-1 | grep -v '^{'` for its log without the
+requests (one JSON line each), and
 `kubectl -n kube-system rollout restart deployment/traefik` to restart it.
 `./arcuscmd.sh install traefik` re-applies its HelmChartConfig, which changes
 nothing when the file is unchanged, and reports whether k3s's last

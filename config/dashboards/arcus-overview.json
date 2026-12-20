@@ -872,7 +872,7 @@
       "id": 60,
       "targets": [
         {
-          "expr": "sum by (app) (rate({app=~\"$service\"}[$__auto])) * 60",
+          "expr": "sum by (app) (rate({app=~\"$service\", log!=\"access\"}[$__auto])) * 60",
           "refId": "A",
           "legendFormat": "{{app}}"
         }
@@ -897,7 +897,7 @@
           "sortDesc": true
         }
       },
-      "description": "Log lines per minute, averaged over each point's interval."
+      "description": "Log lines per minute, averaged over each point's interval. Traefik's access log is left out; Arcus Requests shows it."
     },
     {
       "datasource": {
@@ -1031,7 +1031,7 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "Latest log lines for the services picked in the \"Service\" variable, filtered by \"Search\" (case-insensitive regex). Viewers can read logs here without access to Explore.",
+      "description": "Latest log lines for the services picked in the \"Service\" variable, filtered by \"Search\" (case-insensitive regex). Viewers can read logs here without access to Explore. For traefik this is its own log; the requests it handled are on Arcus Requests.",
       "id": 62,
       "options": {
         "dedupStrategy": "none",
@@ -1045,7 +1045,7 @@
       },
       "targets": [
         {
-          "expr": "{app=~\"$service\"} |~ `(?i)$search`",
+          "expr": "{app=~\"$service\", log!=\"access\"} |~ `(?i)$search`",
           "refId": "A",
           "maxLines": 500
         }
@@ -1212,6 +1212,12 @@
           "refId": "A"
         }
       ],
+      "links": [
+        {
+          "title": "Open the requests",
+          "url": "/d/arcus-requests/arcus-requests?${__url_time_range}"
+        }
+      ],
       "title": "Responses by Status Class (/s)",
       "type": "timeseries",
       "description": "All requests arriving at Traefik on ports 80/443, including ones that matched no route. Traefik records WebSocket requests without a status code, so they are their own class.",
@@ -1257,6 +1263,12 @@
           "expr": "sum by (svc) (label_replace((sum by (service) (rate(traefik_service_requests_total{code=~\"5..\"}[5m])) or sum by (service) (rate(traefik_service_requests_total[5m])) * 0) / (sum by (service) (rate(traefik_service_requests_total[5m])) > 0), \"svc\", \"$1\", \"service\", \"$traefik_svc\"))",
           "legendFormat": "{{svc}}",
           "refId": "A"
+        }
+      ],
+      "links": [
+        {
+          "title": "Open the failed requests",
+          "url": "/d/arcus-requests/arcus-requests?var-status=5..&${__url_time_range}"
         }
       ],
       "title": "5xx Error Ratio by Service",
@@ -4015,7 +4027,7 @@
           "uid": "loki"
         },
         "definition": "label_values({app=~\".+\", app!~\"grafana|grafana-renderer|loki|prometheus|alloy|blackbox-exporter|kube-state-metrics|node-exporter|metallb|cert-manager|cainjector|webhook\"}, app)",
-        "description": "Arcus services only. The monitoring stack (Grafana, Loki, Prometheus, Alloy, the exporters) logs every query it runs at info level, so it is left out; use Explore for those logs.",
+        "description": "The Arcus services, Traefik and the egress proxy. The monitoring stack (Grafana, Loki, Prometheus, Alloy, the exporters) logs every query it runs at info level, so it is left out; use Explore for those logs.",
         "includeAll": true,
         "label": "Service",
         "multi": true,
