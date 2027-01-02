@@ -58,7 +58,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-      - image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0
+      - image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0
         imagePullPolicy: IfNotPresent
         name: kube-state-metrics
         args:
